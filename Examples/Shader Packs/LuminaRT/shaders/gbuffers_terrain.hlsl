@@ -255,8 +255,8 @@ float3 GrassBlades(float2 wxz, float3 baseAlb, float t, float3 N, out float3 bla
         float halfW = 0.15 * (1.0 - tt) + 0.02;
         if (tt > 0.0 && tt < 1.0 && abs(across) < halfW && tt + 0.02 * float(L) > best) {
             best = tt + 0.02 * float(L);
-            float3 tipCol = baseAlb * float3(1.28, 1.34, 0.78);
-            float3 rootCol = baseAlb * float3(0.34, 0.42, 0.26);
+            float3 tipCol = baseAlb * float3(1.16, 1.20, 0.88);
+            float3 rootCol = baseAlb * float3(0.38, 0.43, 0.32);
             col = lerp(rootCol, tipCol, smoothstep(0.0, 0.95, tt)) * (0.82 + 0.36 * h3);
             bladeN = normalize(N + float3(dir.x, 0.0, dir.y) * (0.25 + 0.6 * tt));
             tipAmt = tt;

@@ -28,6 +28,19 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
     float3 hdr = SampleColortex(g_comp.inTex, uv).rgb;
 #endif
 
+    if (float(SHARPNESS) > 0.001) {
+        // gentle unsharp mask clamped to the local neighbourhood range: no halos or ringing around edges
+        float2 tx1 = float2(g_comp.invW, g_comp.invH);
+        float3 n0 = SampleColortex(g_comp.inTex, uv + float2(tx1.x, 0)).rgb;
+        float3 n1 = SampleColortex(g_comp.inTex, uv - float2(tx1.x, 0)).rgb;
+        float3 n2 = SampleColortex(g_comp.inTex, uv + float2(0, tx1.y)).rgb;
+        float3 n3 = SampleColortex(g_comp.inTex, uv - float2(0, tx1.y)).rgb;
+        float3 blur = (n0 + n1 + n2 + n3) * 0.25;
+        float3 lo = min(hdr, min(min(n0, n1), min(n2, n3)));
+        float3 hi = max(hdr, max(max(n0, n1), max(n2, n3)));
+        hdr = clamp(hdr + (hdr - blur) * float(SHARPNESS) * 0.6, lo, hi);
+    }
+
 #if BLOOM_ENABLED
     {
         float2 tx = float2(g_comp.invW, g_comp.invH);

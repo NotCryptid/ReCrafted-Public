@@ -31,15 +31,16 @@
     "EXPOSURE": 1.08,
     "BLOOM_ENABLED": true,
     "BLOOM_STRENGTH": 0.32,
-    "SATURATION": 1.12,
-    "CONTRAST": 1.06,
-    "WARMTH": 1.04,
+    "SATURATION": 1.0,
+    "CONTRAST": 1.02,
+    "WARMTH": 1.02,
     "VIGNETTE_STRENGTH": 0.28,
     "CHROMATIC_ABERRATION": false,
     "CLOUD_QUALITY": 2,
     "RAIN_DRIPS": true,
     "DUST_MOTES": true,
-    "GOD_RAY_QUALITY": 2
+    "GOD_RAY_QUALITY": 2,
+    "SHARPNESS": 0.1
   },
   "presets": [
     {
@@ -143,7 +144,7 @@
         "CLOUD_STEPS": 16,
         "GOD_RAYS": true,
         "GOD_RAY_STRENGTH": 0.65,
-        "WARMTH": 1.22,
+        "WARMTH": 1.12,
         "EXPOSURE": 1.18,
         "BLOOM_ENABLED": true,
         "BLOOM_STRENGTH": 0.42,
@@ -535,7 +536,7 @@
           "id": "SATURATION",
           "type": "slider",
           "label": "Saturation",
-          "default": 1.12,
+          "default": 1.0,
           "min": 0.5,
           "max": 1.6,
           "step": 0.02,
@@ -545,7 +546,7 @@
           "id": "CONTRAST",
           "type": "slider",
           "label": "Contrast",
-          "default": 1.06,
+          "default": 1.02,
           "min": 0.7,
           "max": 1.4,
           "step": 0.02,
@@ -555,7 +556,7 @@
           "id": "WARMTH",
           "type": "slider",
           "label": "Color Warmth",
-          "default": 1.04,
+          "default": 1.02,
           "min": 0.7,
           "max": 1.4,
           "step": 0.02,
@@ -570,6 +571,17 @@
           "max": 0.8,
           "step": 0.02,
           "format": "%.2f"
+        },
+        {
+          "id": "SHARPNESS",
+          "type": "slider",
+          "label": "Sharpness",
+          "default": 0.1,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.02,
+          "format": "%.2f",
+          "tooltip": "Halo-free unsharp mask applied by the pack. The game's own upscaler sharpening is reduced automatically while a shaderpack is active."
         }
       ]
     }
