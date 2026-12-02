@@ -1,0 +1,56 @@
+{
+  "title": "Re:Crafted Panorama",
+  "mainScreen": "main",
+  "defaults": {
+    "panorama_style": "dusk"
+  },
+  "presets": [
+    {
+      "id": "dusk",
+      "label": "Dusk Dunes",
+      "tooltip": "Re:Crafted's original warm sunset sand-dune panorama.",
+      "values": {
+        "panorama_style": "dusk"
+      }
+    },
+    {
+      "id": "aurora",
+      "label": "Midnight Aurora",
+      "tooltip": "Starry alpine glacial valley lit by emerald and violet aurora borealis.",
+      "values": {
+        "panorama_style": "aurora"
+      }
+    }
+  ],
+  "screens": {
+    "main": {
+      "title": "Re:Crafted Panorama",
+      "columns": 1,
+      "controls": [
+        {
+          "id": "panorama_style",
+          "type": "choice",
+          "label": "Panorama",
+          "tooltip": "Switch between Re:Crafted's Dusk Dunes and Midnight Aurora panoramas.",
+          "default": "dusk",
+          "choices": [
+            { "value": "dusk", "label": "Dusk Dunes" },
+            { "value": "aurora", "label": "Midnight Aurora" }
+          ]
+        }
+      ]
+    }
+  },
+  "replacements": [
+    {
+      "when": { "option": "panorama_style", "equals": "dusk" },
+      "from": "Replacements/recrafted_panorama",
+      "to": "assets/minecraft/textures/gui/title/background"
+    },
+    {
+      "when": { "option": "panorama_style", "equals": "aurora" },
+      "from": "Replacements/aurora_panorama",
+      "to": "assets/minecraft/textures/gui/title/background"
+    }
+  ]
+}

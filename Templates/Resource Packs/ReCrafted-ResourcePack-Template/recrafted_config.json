@@ -1,0 +1,51 @@
+﻿{
+  "title": "Resource Pack Template",
+  "mainScreen": "main",
+  "defaults": {
+    "enable_override": true,
+    "style_mode": "variant_a"
+  },
+  "presets": [
+    {
+      "id": "default",
+      "label": "Default",
+      "tooltip": "Standard pack settings.",
+      "values": { "enable_override": true, "style_mode": "variant_a" }
+    },
+    {
+      "id": "minimal",
+      "label": "Vanilla Fallback",
+      "tooltip": "Disables Replacements overrides.",
+      "values": { "enable_override": false, "style_mode": "variant_b" }
+    }
+  ],
+  "screens": {
+    "main": {
+      "title": "Resource Pack Template",
+      "columns": 2,
+      "controls": [
+        { "id": "enable_override", "type": "toggle", "label": "Enable Replacements", "default": true },
+        { "id": "style_mode", "type": "choice", "label": "Style Variant", "default": "variant_a", "choices": [
+          { "value": "variant_a", "label": "Variant A" },
+          { "value": "variant_b", "label": "Variant B" }
+        ]},
+        { "id": "sub_extra", "type": "submenu", "label": "Extra Options", "submenu": "extra" },
+        { "id": "btn_reset", "type": "button", "label": "Reset Defaults", "action": { "type": "resetDefaults" } }
+      ]
+    },
+    "extra": {
+      "title": "Extra Options",
+      "columns": 1,
+      "controls": [
+        { "id": "hdr_note", "type": "header", "label": "Note: Sliders are for Shader Packs only." }
+      ]
+    }
+  },
+  "replacements": [
+    {
+      "when": { "option": "enable_override", "equals": true },
+      "from": "Replacements/example_override",
+      "to": "assets/minecraft/textures"
+    }
+  ]
+}

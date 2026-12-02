@@ -1,0 +1,9 @@
+﻿{
+  "pack": {
+    "pack_format": 84,
+    "min_format": [46, 0],
+    "max_format": [99, 0],
+    "supported_formats": [46, 99],
+    "description": "My Re:Crafted Resource Pack Template (Vanilla & 26.3 compatible)"
+  }
+}

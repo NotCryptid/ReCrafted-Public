@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "comment": "Example material table. First matching rule wins; the value is yours to define (read it in a shader with TemplateMaterial in lib/helpers.hlsli).",
+  "default": 0,
+  "rules": [
+    { "value": 1, "name": "foliage", "contains": ["_leaves"], "suffix": ["grass_block_top"] },
+    { "value": 2, "name": "shiny",   "contains": ["obsidian", "polished_", "iron_block", "gold_block"], "exclude": ["polished_andesite"] },
+    { "value": 3, "name": "glass",   "contains": ["glass"], "exclude": ["glazed"] }
+  ]
+}

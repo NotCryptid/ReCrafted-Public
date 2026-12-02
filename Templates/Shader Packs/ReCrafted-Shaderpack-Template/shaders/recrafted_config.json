@@ -1,0 +1,18 @@
+﻿{
+  "title": "Shaderpack Template",
+  "mainScreen": "main",
+  "defaults": { "ENABLE_TINT": true, "EXPOSURE": 1.0 },
+  "presets": [
+    { "id": "default", "label": "Default", "values": { "ENABLE_TINT": true, "EXPOSURE": 1.0 } }
+  ],
+  "screens": {
+    "main": {
+      "title": "Shaderpack Template",
+      "columns": 2,
+      "controls": [
+        { "id": "ENABLE_TINT", "type": "toggle", "label": "Warm Tint", "default": true },
+        { "id": "EXPOSURE", "type": "slider", "label": "Exposure", "default": 1.0, "min": 0.5, "max": 2.0, "step": 0.05, "format": "%.2f" }
+      ]
+    }
+  }
+}
