@@ -139,7 +139,7 @@ float4 GlassColor(VSOut i, float4 c, ConstantBuffer<FrameConstants> frame, LLigh
     float ndv = saturate(dot(n, V));
     float fr = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
     float3 R = reflect(-V, n);
-    float3 env = LSky(R, frame, 6, 3);
+    float3 env = LSky(R, frame, 4, 2);
     float3 amb = LAmbient(n, frame, key);
     float3 body = c.rgb * (amb * lerp(0.1, 1.0, skyVis) * 0.9 * (0.6 + 0.4 * i.shade) + key.color * saturate(dot(n, key.dir)) * 0.5 * smoothstep(0.15, 0.7, i.light.x));
     body += c.rgb * float3(1.0, 0.58, 0.24) * pow(i.light.y, 2.2) * 2.0;
@@ -191,10 +191,10 @@ float4 WaterColor(VSOut i) {
     if (topFace && LRTReady(frame) && dist < 70.0) {
         float3 p0 = i.relPos + float3(0.0, 0.07, 0.0);
         float hits = 0.0;
-        hits += LTraceShadow(frame, p0, float3(1, 0, 0), 5.5) ? 1.0 : 0.0;
-        hits += LTraceShadow(frame, p0, float3(-1, 0, 0), 5.5) ? 1.0 : 0.0;
-        hits += LTraceShadow(frame, p0, float3(0, 0, 1), 5.5) ? 1.0 : 0.0;
-        hits += LTraceShadow(frame, p0, float3(0, 0, -1), 5.5) ? 1.0 : 0.0;
+        hits += (dot(LShadowTransmit(frame, p0, float3(1, 0, 0), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
+        hits += (dot(LShadowTransmit(frame, p0, float3(-1, 0, 0), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
+        hits += (dot(LShadowTransmit(frame, p0, float3(0, 0, 1), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
+        hits += (dot(LShadowTransmit(frame, p0, float3(0, 0, -1), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
         calm = smoothstep(1.5, 3.0, hits);
     }
     float roughSlope = 0.0;
@@ -252,7 +252,7 @@ float4 WaterColor(VSOut i) {
     R = normalize(R);
 
     // Reflection: sky, then (when ray tracing is up) the shore, trees and hills seen in the water
-    float3 env = LSky(R, frame, 8, 3);
+    float3 env = LSky(R, frame, 6, 2);
     float3 refl = env;
     float3 ambient = LAmbient(float3(0, 1, 0), frame, key);
 #if RT_REFLECTIONS

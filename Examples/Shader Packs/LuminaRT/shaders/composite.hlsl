@@ -6,7 +6,7 @@
 #ifndef GOD_RAY_QUALITY
 #define GOD_RAY_QUALITY 2
 #endif
-static const int kRaySamples = (GOD_RAY_QUALITY <= 1) ? 16 : (GOD_RAY_QUALITY == 2 ? 24 : 36);
+static const int kRaySamples = (GOD_RAY_QUALITY <= 1) ? 12 : (GOD_RAY_QUALITY == 2 ? 18 : 32);
 
 [RootSignature(RC_ROOTSIG)]
 float4 CompositePS(CompositeVSOut i) : SV_Target0 {

@@ -78,7 +78,7 @@ float4 SkyPS(VSOut i) : SV_Target0 {
 
     float3 sunDir = normalize(frame.sun.xyz);
     float3 moonDir = normalize(frame.moon.xyz);
-    sky = LSky(dir, frame, 12, 5);
+    sky = LSky(dir, frame, 9, 4);
 
     if (dir.y < 0.0) {
         if (frame.envFog.z > 0.5) sky = lerp(sky, 0.0, saturate(-dir.y * 40.0));

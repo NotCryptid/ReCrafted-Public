@@ -293,8 +293,8 @@ float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
         return c;
     }
     if (dim == 1u) return LSrgbToLinear(frame.fogRGB.rgb) * 0.55 + 0.05;
-    float3 up = LSky(float3(0.0, 1.0, 0.0), frame, 6, 3);
-    float3 side = LSky(normalize(float3(n.x, 0.35, n.z) + float3(1e-4, 0.0, 0.0)), frame, 6, 3);
+    float3 up = LSky(float3(0.0, 1.0, 0.0), frame, 4, 2);
+    float3 side = LSky(normalize(float3(n.x, 0.35, n.z) + float3(1e-4, 0.0, 0.0)), frame, 4, 2);
     float horiz = 1.0 - abs(n.y);
     float3 amb = up * (0.5 + 0.5 * n.y) * 0.55 + side * horiz * 0.75;
     // ground bounce: warm light reflected up from lit terrain
@@ -323,7 +323,7 @@ float3 LApplyFog(float3 col, float dist, float3 viewDir, ConstantBuffer<FrameCon
             float h = float(ATMOSPHERE_HAZE);
             float dens = 0.0007 + 0.0014 * h + saturate(1.0 - frame.sun.w) * 0.0016;   // rain mist
             amount = max(vanillaFog, 1.0 - exp(-dist * dens));
-            fogCol = LSky(float3(viewDir.x, max(viewDir.y, 0.03), viewDir.z), frame, 8, 3);
+            fogCol = LSky(float3(viewDir.x, max(viewDir.y, 0.03), viewDir.z), frame, 6, 2);
         }
     }
     return lerp(col, fogCol, saturate(amount));
@@ -334,6 +334,26 @@ float LVanillaFog(float dist, ConstantBuffer<FrameConstants> frame) {
     float f = smoothstep(frame.fog.x, max(frame.fog.y, frame.fog.x + 1.0), dist);
     if (frame.envFog.y > 0.0) f = max(f, saturate((dist - frame.envFog.x) / max(frame.envFog.y - frame.envFog.x, 1e-3)));
     return f;
+}
+
+// MARK: - Material classes (table uploaded by the engine; see MaterialClass in Sources/ReCrafted/MaterialTable.swift)
+
+static const uint MAT_STANDARD = 0, MAT_GRASS = 1, MAT_LEAVES = 2, MAT_PLANT = 3, MAT_OBSIDIAN = 4, MAT_METAL = 5, MAT_POLISHED = 6,
+                  MAT_GLASS = 7, MAT_ICE = 8, MAT_WATER = 9, MAT_CLOTH = 10, MAT_WOOD = 11, MAT_GRANULAR = 12, MAT_EMISSIVE = 13, MAT_STONE = 14;
+
+uint LMaterial(ConstantBuffer<FrameConstants> frame, uint layer) {
+    uint idx = asuint(frame.frameMeta.w);
+    if (idx == 0u || idx > 0xFFFFu) return MAT_STANDARD;
+    ByteAddressBuffer mt = ResourceDescriptorHeap[idx];
+    return mt.Load(layer * 4u);
+}
+
+/// Wind displacement direction/amount (-1..1 on both axes) at a world position.
+float2 LWind(float3 wpos, float t) {
+    float a = sin(t * 1.3 + wpos.x * 0.55 + wpos.z * 0.35);
+    float b = sin(t * 2.7 + wpos.z * 1.15 - wpos.x * 0.4);
+    float g = 0.6 + 0.4 * sin(t * 0.37 + wpos.x * 0.05);   // slow gusts
+    return float2(a * 0.7 + b * 0.3, b * 0.6 - a * 0.2) * g;
 }
 
 // MARK: - Inline ray tracing from pixel shaders
@@ -366,38 +386,14 @@ bool LTraceShadow(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-/// Closest hit with surface data from the per-quad metadata. `blockTex` is the heap index of the block atlas (0 = flat colour).
-LRTHit LTraceClosest(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
-    LRTHit r;
-    r.hit = false; r.t = tMax; r.normal = float3(0, 1, 0); r.albedo = 0.0; r.emissive = 0.0; r.skyLight = 1.0; r.layer = 0u;
-    uint pk = asuint(frame.rtOrigin.w);
-    uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
-    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
-    RayDesc ray;
-    ray.Origin = relOrigin - frame.rtOrigin.xyz;
-    ray.Direction = dir;
-    ray.TMin = 0.02;
-    ray.TMax = tMax;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-    q.Proceed();
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return r;
-    r.hit = true;
-    r.t = q.CommittedRayT();
-    if (metaIdx == 0u) { r.albedo = 0.4; return r; }
-
+/// Alpha of the texel a ray hit on a traced quad (same cutoff as the pixel shaders: < 0.5 is see-through), plus tint and class.
+bool LHitTexel(ConstantBuffer<FrameConstants> frame, inout RayQuery<RAY_FLAG_FORCE_OPAQUE> q, uint metaIdx, uint blockTex,
+               out float4 tx, out float3 tint, out uint cls) {
     uint prim = q.CommittedPrimitiveIndex();
     StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
     uint4 meta = metaBuf[prim >> 1];
-    float3 nrm = float3(meta.x & 1023u, (meta.x >> 10) & 1023u, (meta.x >> 20) & 1023u) / 1023.0 * 2.0 - 1.0;
-    float nl2 = dot(nrm, nrm);
-    r.normal = nl2 > 1e-5 ? nrm * rsqrt(nl2) : float3(0, 1, 0);
-    if (dot(r.normal, -dir) < 0.0) r.normal = -r.normal;
-    float3 tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
-    r.emissive = float((meta.y >> 24) & 255u) / 255.0;
     uint layer = meta.z & 0xFFFFu;
-    r.layer = layer;
-    r.skyLight = float((meta.z >> 16) & 255u) / 255.0;
+    cls = LMaterial(frame, layer);
     float2 bary = q.CommittedTriangleBarycentrics();
     float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
     float2 uv2 = (prim & 1u) == 0u ? float2(1, 1) : float2(0, 1);
@@ -405,11 +401,55 @@ LRTHit LTraceClosest(ConstantBuffer<FrameConstants> frame, float3 relOrigin, flo
     float2 r0 = float2(meta.w & 255u, (meta.w >> 8) & 255u);
     float2 r1 = float2((meta.w >> 16) & 255u, (meta.w >> 24) & 255u);
     float2 texUV = (r0 + (r1 - r0) * qf) / 16.0;
-    if (blockTex != 0u) {
-        Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
-        r.albedo = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 2.0).rgb * tint;
-    } else {
-        r.albedo = tint * 0.5;
+    Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
+    tx = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 0.0);
+    tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
+    return true;
+}
+
+/// Closest hit with surface data from the per-quad metadata. `blockTex` is the heap index of the block atlas (0 = flat colour).
+LRTHit LTraceClosest(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
+    LRTHit r;
+    r.hit = false; r.t = tMax; r.normal = float3(0, 1, 0); r.albedo = 0.0; r.emissive = 0.0; r.skyLight = 1.0; r.layer = 0u;
+    uint pk = asuint(frame.rtOrigin.w);
+    uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
+    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
+    float3 o = relOrigin - frame.rtOrigin.xyz;
+    float acc = 0.0, tLeft = tMax;
+    [loop]
+    for (int it = 0; it < 4; it++) {
+        RayDesc ray;
+        ray.Origin = o; ray.Direction = dir; ray.TMin = 0.02; ray.TMax = tLeft;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return r;
+        float th = q.CommittedRayT();
+        if (metaIdx == 0u) { r.hit = true; r.t = acc + th; r.albedo = 0.4; return r; }
+        float4 tx; float3 tint; uint cls;
+        LHitTexel(frame, q, metaIdx, blockTex, tx, tint, cls);
+        bool skip = (cls == MAT_WATER) || (cls == MAT_GLASS) || (tx.a < 0.5);
+        if (skip) {
+            o += dir * (th + 0.02);
+            acc += th + 0.02;
+            tLeft -= th + 0.02;
+            if (tLeft <= 0.05) return r;
+            continue;
+        }
+        uint prim = q.CommittedPrimitiveIndex();
+        StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
+        uint4 meta = metaBuf[prim >> 1];
+        float3 nrm = float3(meta.x & 1023u, (meta.x >> 10) & 1023u, (meta.x >> 20) & 1023u) / 1023.0 * 2.0 - 1.0;
+        float nl2 = dot(nrm, nrm);
+        r.normal = nl2 > 1e-5 ? nrm * rsqrt(nl2) : float3(0, 1, 0);
+        if (dot(r.normal, -dir) < 0.0) r.normal = -r.normal;
+        r.hit = true;
+        r.t = acc + th;
+        r.emissive = float((meta.y >> 24) & 255u) / 255.0;
+        r.layer = meta.z & 0xFFFFu;
+        r.skyLight = float((meta.z >> 16) & 255u) / 255.0;
+        r.albedo = tx.rgb * tint;
+        return r;
     }
     return r;
 }
@@ -443,46 +483,7 @@ float3 LShadeHit(LRTHit h, ConstantBuffer<FrameConstants> frame, LLight key, flo
     return h.albedo * lit;
 }
 
-// MARK: - Material classes (table uploaded by the engine; see MaterialClass in Sources/ReCrafted/MaterialTable.swift)
 
-static const uint MAT_STANDARD = 0, MAT_GRASS = 1, MAT_LEAVES = 2, MAT_PLANT = 3, MAT_OBSIDIAN = 4, MAT_METAL = 5, MAT_POLISHED = 6,
-                  MAT_GLASS = 7, MAT_ICE = 8, MAT_WATER = 9, MAT_CLOTH = 10, MAT_WOOD = 11, MAT_GRANULAR = 12, MAT_EMISSIVE = 13, MAT_STONE = 14;
-
-uint LMaterial(ConstantBuffer<FrameConstants> frame, uint layer) {
-    uint idx = asuint(frame.frameMeta.w);
-    if (idx == 0u || idx > 0xFFFFu) return MAT_STANDARD;
-    ByteAddressBuffer mt = ResourceDescriptorHeap[idx];
-    return mt.Load(layer * 4u);
-}
-
-/// Wind displacement direction/amount (-1..1 on both axes) at a world position.
-float2 LWind(float3 wpos, float t) {
-    float a = sin(t * 1.3 + wpos.x * 0.55 + wpos.z * 0.35);
-    float b = sin(t * 2.7 + wpos.z * 1.15 - wpos.x * 0.4);
-    float g = 0.6 + 0.4 * sin(t * 0.37 + wpos.x * 0.05);   // slow gusts
-    return float2(a * 0.7 + b * 0.3, b * 0.6 - a * 0.2) * g;
-}
-
-/// Alpha of the texel a ray hit on a traced quad (same cutoff as the pixel shaders: < 0.5 is see-through), plus tint and class.
-bool LHitTexel(ConstantBuffer<FrameConstants> frame, inout RayQuery<RAY_FLAG_FORCE_OPAQUE> q, uint metaIdx, uint blockTex,
-               out float4 tx, out float3 tint, out uint cls) {
-    uint prim = q.CommittedPrimitiveIndex();
-    StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
-    uint4 meta = metaBuf[prim >> 1];
-    uint layer = meta.z & 0xFFFFu;
-    cls = LMaterial(frame, layer);
-    float2 bary = q.CommittedTriangleBarycentrics();
-    float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
-    float2 uv2 = (prim & 1u) == 0u ? float2(1, 1) : float2(0, 1);
-    float2 qf = bary.x * uv1 + bary.y * uv2;
-    float2 r0 = float2(meta.w & 255u, (meta.w >> 8) & 255u);
-    float2 r1 = float2((meta.w >> 16) & 255u, (meta.w >> 24) & 255u);
-    float2 texUV = (r0 + (r1 - r0) * qf) / 16.0;
-    Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
-    tx = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 0.0);
-    tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
-    return true;
-}
 
 /// Shadow ray with per-texel alpha testing: transparent texels of any cutout block (grass, ferns, flowers, saplings, vines, crops,
 /// fences, panes, ladders, torches, leaves...) let the ray through. Solid texels block; foliage only partly (thin, tinted by the leaf),
@@ -641,3 +642,55 @@ float2 LWaterEvents(ConstantBuffer<FrameConstants> frame, float2 xz, float t) {
     }
     return acc * 1.3;
 }
+
+/// True when a solid block (not leaves, plants, glass or water, and not a transparent texel) lies along the ray within `tMax`.
+/// Used to decide whether a point is enclosed (a room or cave) rather than under open sky or a canopy.
+bool LSolidAlong(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
+    uint pk = asuint(frame.rtOrigin.w);
+    uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
+    if (metaIdx == 0u || blockTex == 0u) return false;
+    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
+    float3 o = relOrigin - frame.rtOrigin.xyz;
+    float tLeft = tMax;
+    [loop]
+    for (int it = 0; it < 5; it++) {
+        RayDesc ray;
+        ray.Origin = o; ray.Direction = dir; ray.TMin = 0.02; ray.TMax = tLeft;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+        float th = q.CommittedRayT();
+        float4 tx; float3 tint; uint cls;
+        LHitTexel(frame, q, metaIdx, blockTex, tx, tint, cls);
+        bool open = (cls == MAT_LEAVES) || (cls == MAT_PLANT) || (cls == MAT_GLASS) || (cls == MAT_WATER) || (tx.a < 0.5);
+        if (!open) return true;
+        o += dir * (th + 0.02);
+        tLeft -= th + 0.02;
+        if (tLeft <= 0.05) return false;
+    }
+    return false;
+}
+
+/// 0 under open sky (or only leaves, plants, glass, water above), up to 1 when solid blocks cover the overhead hemisphere:
+/// five probes (straight up and four 35 degrees off vertical). A room lit through a roof hole or window and a cave mouth read as enclosed.
+float LEnclosure(ConstantBuffer<FrameConstants> frame, float3 p, uint blockTex) {
+    const float s = 0.574, c = 0.819;   // sin/cos of 35 degrees
+    // Cheap early-out for open air: two opposite tilted probes both escaping means no roof around this point.
+    bool a = LSolidAlong(frame, p, float3(s, c, 0), 30.0, blockTex);
+    bool b = LSolidAlong(frame, p, float3(-s, c, 0), 30.0, blockTex);
+    if (!a && !b) {
+        bool c2 = LSolidAlong(frame, p, float3(0, c, s), 30.0, blockTex);
+        if (!c2) return 0.0;
+        float n2 = 1.0 + (LSolidAlong(frame, p, float3(0, c, -s), 30.0, blockTex) ? 1.0 : 0.0);
+        return n2 / 5.0;
+    }
+    float n = (a ? 1.0 : 0.0) + (b ? 1.0 : 0.0);
+    n += LSolidAlong(frame, p, float3(0, 1, 0), 30.0, blockTex) ? 1.0 : 0.0;
+    n += LSolidAlong(frame, p, float3(0, c, s), 30.0, blockTex) ? 1.0 : 0.0;
+    n += LSolidAlong(frame, p, float3(0, c, -s), 30.0, blockTex) ? 1.0 : 0.0;
+    return n / 5.0;
+}
+
+/// Smoothed surface wetness 0..1 from the engine (rises with rain, dries slowly after it stops).
+float LWetness(ConstantBuffer<FrameConstants> frame) { return saturate(frame.frameMeta.x); }

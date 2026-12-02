@@ -38,13 +38,10 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
             float3 origin = relPos + normal * max(0.03, dist * 0.002);
             float2 xi = frac(float2(noise, noise * 1.37 + 0.31));
             float3 dir = LCosineDir(normal, xi);
-            RTHit hit = TraceHardwareRay(origin, dir, 0.02, 14.0);
+            LRTHit hit = LTraceClosest(frame, origin, dir, 14.0, g_comp.blockTexIdx);
             if (hit.hit) {
                 LLight key = LKeyLight(frame);
-                LRTHit lh;
-                lh.hit = true; lh.t = hit.t; lh.normal = hit.normal; lh.albedo = hit.albedo;
-                lh.emissive = hit.emissive; lh.skyLight = hit.skyLight;
-                float3 bounce = LShadeHit(lh, frame, key, LAmbient(float3(0, 1, 0), frame, key));
+                float3 bounce = LShadeHit(hit, frame, key, LAmbient(float3(0, 1, 0), frame, key));
                 float atten = saturate(1.0 - hit.t / 14.0);
                 col += col * bounce * (float(RT_GI_INTENSITY) * 0.9 * atten * (1.0 - smoothstep(40.0, 70.0, dist)));
             }
@@ -54,43 +51,76 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
 
 
 #if DUST_MOTES
-    // Volumetric sunbeams with floating dust: march the view ray, test sun visibility at each sample with a shadow ray, and add
-    // in-scattered light plus drifting luminous motes only where the sample is sunlit. Beams (sun on some samples, shadow on others)
-    // read strongly; open air gets only a faint veil.
+    // Sunbeams and dust, ONLY in enclosed spaces (rooms, caves): a sample counts when it is lit by the sun (through windows, doors or
+    // cave mouths, tinted by glass) and has solid blocks above it. Open air, forests and water get nothing.
+    // Haze: 8 jittered samples along the view ray. Motes: three depth bands of a world-space grid; a mote is drawn only where the view
+    // ray passes within ~1.4 pixels of it, so it is always 1-3 px wide whatever the resolution, FOV or distance.
     if (useHW && dimNow == 0u && depth > 0.0001) {
         float3 sunD = normalize(frame.sun.xyz);
         float rainK = frame.sun.w;
         if (sunD.y > 0.02 && rainK > 0.3) {
             float3 vdir = ReconstructWorldDir(uv, frame);
             float3 relP = ReconstructRelPos(uv, depth, frame);
-            float maxT = min(length(relP), 24.0);
-            float jit = InterleavedGradientNoise(float2(tid.xy), frame.prevCamDelta.w);
-            float litSum = 0.0, shadowSum = 0.0, moteSum = 0.0;
-            const int kN = 6;
+            float sceneT = length(relP);
+            float maxT = min(sceneT, 24.0);
+            float jit = InterleavedGradientNoise(float2(tid.xy), 0.0);   // stable pattern: no per-frame variation
+            float3 sunC = LSunTransmittance(sunD.y, LAerosol(float(ATMOSPHERE_HAZE))) * 3.4 * smoothstep(0.02, 0.15, sunD.y);
+            float cosV = saturate(dot(vdir, sunD));
+            float phase = 0.30 + 1.5 * pow(cosV, 5.0);
+            uint bt = g_comp.blockTexIdx;
+            // enclosure at the middle of the ray decides whether this pixel looks through an interior; open air costs nothing further
+            float enc = smoothstep(0.15, 0.85, LEnclosure(frame, vdir * (maxT * 0.5), bt));
+            if (enc > 0.02) {
+            float3 hazeAcc = 0.0;
+            const int kN = 12;
             [loop]
             for (int si = 0; si < kN; si++) {
                 float tt = (float(si) + jit) / float(kN) * maxT;
                 float3 sp = vdir * tt;
-                bool blocked = TraceHardwareShadowRay(sp, sunD, 0.05, 48.0);
-                if (blocked) { shadowSum += 1.0; continue; }
-                litSum += 1.0;
-                float3 wpos = float3(frame.cameraBlock.xyz) + frame.cameraFrac.xyz + sp;
-                float3 drift = float3(sin(g_comp.time * 0.11 + wpos.y), g_comp.time * 0.03, cos(g_comp.time * 0.09 + wpos.x)) * 0.6;
-                float3 mp = (wpos + drift) * 5.0;
-                float3 mc = floor(mp);
-                float3 mh = LHash33(mc);
-                float3 mf = frac(mp) - 0.5 - (mh - 0.5) * 0.6;
-                float mote = step(0.965, mh.x) * smoothstep(0.30, 0.0, length(mf));
-                float twinkle = 0.55 + 0.45 * sin(g_comp.time * (1.5 + 4.0 * mh.y) + mh.z * 40.0);
-                moteSum += mote * twinkle * (1.0 - tt / (maxT + 1.0) * 0.5);
+                // soft shaft edges: the sun is a disc, so jitter the ray within a small cone (stable per-pixel pattern)
+                float3 sdir = LConeDir(sunD, 0.035, frac(float2(jit * 7.31 + float(si) * 0.618, jit * 13.7 + float(si) * 0.382)));
+                float3 tr = LShadowTransmit(frame, sp, sdir, 48.0, bt);
+                hazeAcc += tr;
             }
-            float litF = litSum / float(kN);
-            float beam = (shadowSum > 0.5 && litSum > 0.5) ? 1.0 : 0.12;
-            float3 sunC = LSunTransmittance(sunD.y, LAerosol(float(ATMOSPHERE_HAZE))) * 3.4 * smoothstep(0.02, 0.15, sunD.y);
-            float cosV = saturate(dot(vdir, sunD));
-            float phase = 0.35 + 1.4 * pow(cosV, 6.0);
-            col += sunC * litF * beam * phase * (maxT / 24.0) * 0.16 * rainK;
-            col += sunC * moteSum * beam * 2.2 * rainK;
+            hazeAcc /= float(kN);
+            col += sunC * hazeAcc * phase * (maxT / 24.0) * 0.65 * rainK * enc;
+
+            // motes
+            float pixAng = 2.0 * frame.camForward.w / g_comp.outH;
+            float3 camAbs = float3(frame.cameraBlock.xyz) + frame.cameraFrac.xyz;
+            float3 moteAcc = 0.0;
+            static const float kBandT[3] = { 0.8, 3.0, 8.0 };
+            static const float kBandD[3] = { 2.2, 5.0, 14.0 };
+            static const float kBandW[3] = { 0.6, 1.2, 2.4 };
+            [unroll]
+            for (int bi = 0; bi < 3; bi++) {
+                [unroll]
+                for (int ss = 0; ss < 3; ss++) {
+                    float tS = kBandT[bi] + kBandD[bi] * (0.17 + 0.33 * float(ss));
+                    if (tS > sceneT) continue;
+                    float W = kBandW[bi];
+                    float3 drift = float3(0.013, 0.008, 0.011) * g_comp.time;
+                    float3 gp = (camAbs + vdir * tS) / W + drift;
+                    float3 cell = floor(gp);
+                    float3 h = LHash33(cell + float(bi) * 31.7);
+                    if (h.x > 0.5) continue;                                  // sparse
+                    float3 wob = float3(sin(g_comp.time * 0.23 + h.y * 40.0), sin(g_comp.time * 0.19 + h.z * 40.0), sin(g_comp.time * 0.27 + h.x * 90.0)) * 0.10;
+                    float3 cw = (cell + 0.15 + 0.7 * LHash33(cell * 1.7 + 5.0) + wob - drift) * W;   // mote centre, absolute world
+                    float3 m = cw - camAbs;                                   // camera-relative
+                    float tc = dot(m, vdir);
+                    if (tc < 0.3 || tc > sceneT) continue;
+                    float dperp = length(m - vdir * tc);
+                    float rPix = 1.4 * tc * pixAng;                            // ~1.4 pixel radius in world units
+                    float a = smoothstep(rPix, 0.0, dperp);
+                    if (a <= 0.0) continue;
+                    float3 tr = LShadowTransmit(frame, m, sunD, 48.0, bt);
+                    if (dot(tr, 1.0) < 0.15) continue;
+                    float twinkle = 0.6 + 0.4 * sin(g_comp.time * (1.2 + 3.0 * h.y) + h.z * 60.0);
+                    moteAcc += tr * a * twinkle * (1.0 - 0.5 * saturate(tc / 24.0));
+                }
+            }
+            col += sunC * moteAcc * 0.9 * rainK * enc;
+            }
         }
     }
 #endif

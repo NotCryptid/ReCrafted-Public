@@ -224,7 +224,8 @@ float3 ReliefNormal(float3 N, float2 uv, uint layer, float strength, out float c
     if (an.y > 0.5) { T = float3(1, 0, 0); B = float3(0, 0, 1); }
     else if (an.x > 0.5) { T = float3(0, 0, 1); B = float3(0, 1, 0); }
     else { T = float3(1, 0, 0); B = float3(0, 1, 0); }
-    return normalize(N - (T * g.x + B * g.y) * strength * 0.35);
+    g = clamp(g, -1.2, 1.2);
+    return normalize(N - (T * g.x + B * g.y) * strength * 0.15);
 }
 
 /// Procedural lawn: layered tapered blades with per-blade lean, wind sway, dark roots and light tips.
@@ -359,6 +360,9 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     float noise = frac(LIGN(i.position.xy, 0.0) + seqT * 0.61803398875);
     float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + seqT * 0.75487766625);
     float t = frame.fog.z;
+#if DBG1
+    t = 0.0;
+#endif
 
     // ---- Material parameters (per block-texture class) ----
     float rough = 1.0, specW = 0.0, envW = 0.0, metal = 0.0, F0 = 0.04, bump = 0.9, foliage = 0.0, emissive = 0.0;
@@ -368,7 +372,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
         case MAT_PLANT:    bump = 0.3; foliage = 1.0; break;
         case MAT_OBSIDIAN: bump = 0.12; rough = 0.09; specW = 1.0; envW = 0.55; F0 = 0.045; break;
         case MAT_METAL:    bump = 0.25; rough = 0.30; specW = 1.0; envW = 1.0; metal = 1.0; break;
-        case MAT_STONE:    bump = 1.0; break;
+        case MAT_STONE:    bump = 0.7; break;
         case MAT_POLISHED: bump = 0.20; rough = 0.34; specW = 0.35; envW = 0.20; F0 = 0.04; break;
         case MAT_ICE:      bump = 0.15; rough = 0.14; specW = 0.8; envW = 0.55; F0 = 0.04; break;
         case MAT_CLOTH:    bump = 0.45; break;
@@ -386,7 +390,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     if (lod == 0 && bump > 0.0) {
         bump *= 1.0 - smoothstep(8.0, 30.0, i.dist);
         Nb = ReliefNormal(N, i.uvw.xy, layer, bump, cavity);
-        albedo *= 1.0 + (cavity - 0.4) * 0.35 * saturate(bump);
+        albedo *= 1.0 + (cavity - 0.4) * 0.10 * saturate(bump);
     }
     if (mat == MAT_GRASS && lod == 0 && N.y > 0.5) {
         float fade = 1.0 - smoothstep(8.0, 26.0, i.dist);
@@ -416,7 +420,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     float puddle = 0.0, damp = 0.0;
 #if PUDDLES
     if ((mat == MAT_STONE || mat == MAT_POLISHED) && lod == 0 && N.y > 0.7) {
-        float wetG = LRainLevel(frame) * float(PUDDLE_INTENSITY);
+        float wetG = LWetness(frame) * float(PUDDLE_INTENSITY);
         if (wetG > 0.01) {
             float2 wxz = i.worldPos.xz;
             float low = LNoise3(float3(wxz.x * 0.21, 1.3, wxz.y * 0.21)) * 0.65 + LNoise3(float3(wxz.x * 0.63, 4.7, wxz.y * 0.63)) * 0.35;
@@ -437,13 +441,14 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 
     // ---- Rain on everything exposed: darker wet surfaces, droplet splash rings on upward faces, runnels on slick vertical faces ----
     float exposed = smoothstep(0.86, 0.97, i.light.x);
-    float rainNow = LRainLevel(frame) * exposed;
+    float rainNow = LWetness(frame) * exposed;                  // wet look: lingers after the rain
+    float rainActive = LRainLevel(frame) * exposed;             // splashes only while it actually rains
     float splash = 0.0, dripMask = 0.0;
     if (rainNow > 0.02 && lod == 0 && mat != MAT_EMISSIVE && mat != MAT_PLANT) {
         albedo *= lerp(1.0, (mat == MAT_LEAVES) ? 0.86 : 0.78, rainNow);
         if (N.y > 0.7) {
             float2 rr2 = LRainRipple(i.worldPos.xz * 1.5 + 3.7, t);
-            splash = saturate(length(rr2) * 2.4) * rainNow;
+            splash = saturate(length(rr2) * 2.4) * rainActive;
         }
 #if RAIN_DRIPS
         if (abs(N.y) < 0.5 && (mat == MAT_METAL || mat == MAT_POLISHED || mat == MAT_ICE || mat == MAT_OBSIDIAN)) {
@@ -480,6 +485,9 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     float3 vis = 1.0;
     float rtAO = 1.0;
     bool rtOn = (lod == 0) && LRTReady(frame);
+#if DBG2
+    rtOn = false;
+#endif
     float3 P = i.relPos + N * 0.03;
     float fadeRT = 1.0 - smoothstep(46.0, 70.0, i.dist);
     // With ray tracing the shadow rays decide where sun reaches (windows, doors, cave mouths); the vanilla sky light only gates what is out of range
@@ -555,7 +563,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
         float3 R = reflect(-V, Nb);
         float3 Fe = f0 + (max(1.0 - r, f0) - f0) * pow(1.0 - ndv, 5.0);
         if (envW > 0.0) {
-            float3 env = LSky(R, frame, 6, 3);
+            float3 env = LSky(R, frame, 4, 2);
             float3 rcol = env;
 #if RT_REFLECTIONS
             if (rtOn && (metal > 0.5 || mat == MAT_OBSIDIAN) && R.y > -0.2) {

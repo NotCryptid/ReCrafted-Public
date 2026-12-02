@@ -35,14 +35,14 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
         float n = InterleavedGradientNoise(uv * float2(g_comp.outW, g_comp.outH), 0.0);
         float3 near = 0.0, far = 0.0;
         [unroll]
-        for (int k = 0; k < 20; k++) {
+        for (int k = 0; k < 12; k++) {
             float a = (float(k) + n) * 2.39996323;
-            float rr = sqrt((float(k) + 0.5) / 20.0);
+            float rr = sqrt((float(k) + 0.5) / 12.0);
             float2 d = float2(cos(a), sin(a)) * rr;
             near += BloomTap(uv, d * tx * 26.0 * pxScale);
             far  += BloomTap(uv, d * tx * 110.0 * pxScale);
         }
-        near /= 20.0; far /= 20.0;
+        near /= 12.0; far /= 12.0;
         float3 bloomTint = (dim == 2u) ? float3(1.0, 0.96, 0.9) : float3(1.0, 0.94, 0.88);
         hdr += (near * 0.55 + far * 0.75) * float(BLOOM_STRENGTH) * 0.8 * bloomTint;
     }

@@ -13,6 +13,7 @@ Everything below is optional. A pack that ignores it keeps working exactly as be
 | Field | Contents |
 | --- | --- |
 | `frame.frameMeta.y` | dimension: 0 Overworld, 1 Nether, 2 End |
+| `frame.frameMeta.x` | smoothed surface wetness 0..1: rises in rain, dries over about a minute afterwards |
 | `frame.frameMeta.w` | `asuint()` = bindless index of the **material table** (0 = none), see below |
 | `frame.rtOrigin.xyz` | ray-tracing origin offset: `ray.Origin = relPos - rtOrigin.xyz` |
 | `frame.rtOrigin.w` | `asuint()` = `tlasIndex \| (rtMetaIndex << 16)`; low 16 bits 0 = no TLAS yet |

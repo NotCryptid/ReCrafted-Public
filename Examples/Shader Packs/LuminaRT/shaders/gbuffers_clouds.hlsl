@@ -88,9 +88,9 @@ float CloudShape(float3 pos, float bottom, float thickness, float t, float thr, 
     if (d > -0.02 && detail) {
         float3 e = p * 0.030 + float3(0.0, t * 0.01, 0.0);
         float er = LNoise3(e) * 0.55 + LNoise3(e * 2.7 + 3.0) * 0.30 + LNoise3(e * 6.3) * 0.15;
-        d -= er * 0.34 * (1.0 - 0.5 * hN) * saturate(1.0 - d * 3.0);
+        d -= er * 0.26 * (1.0 - 0.5 * hN) * saturate(1.0 - d * 3.0);
     }
-    return saturate(d * 3.4) * profile;
+    return saturate(d * 2.6) * profile;
 }
 
 [RootSignature(RC_ROOTSIG)]
@@ -104,7 +104,7 @@ CloudOut CloudsPS(VSOut i) {
     float3 o = g_cloud.origin.xyz;
     float rainL = LRainLevel(frame);
     float bottom = g_cloud.layer.x;
-    float thickness = max(g_cloud.layer.y * 22.0, 130.0) * lerp(1.0, 1.9, rainL);
+    float thickness = max(g_cloud.layer.y * 30.0, 190.0) * lerp(1.0, 1.9, rainL);
     float top = bottom + thickness;
     float range = max(g_cloud.layer.z, 1400.0);
 
@@ -116,8 +116,8 @@ CloudOut CloudsPS(VSOut i) {
     bool slab = t0 < t1;
 
 #if VOLUMETRIC_CLOUDS
-    int steps = (CLOUD_QUALITY <= 1) ? 10 : (CLOUD_QUALITY == 2 ? 22 : 30);
-    int lsteps = (CLOUD_QUALITY <= 1) ? 2 : 3;
+    int steps = (CLOUD_QUALITY <= 1) ? 8 : (CLOUD_QUALITY == 2 ? 14 : 24);
+    int lsteps = (CLOUD_QUALITY <= 2) ? 2 : 3;
     bool detail = CLOUD_QUALITY >= 2;
 #else
     int steps = 6; int lsteps = 2; bool detail = false;
@@ -126,17 +126,17 @@ CloudOut CloudsPS(VSOut i) {
     float3 sunDir = key.dir;
     float cosTheta = dot(dir, sunDir);
     float time = frame.fog.z;
-    float thr = 0.43 - rainL * 0.17;     // storms: much denser cover
+    float thr = 0.375 - rainL * 0.15;     // storms: much denser cover
 
-    float jitter = LIGN(i.pos.xy, 0.0);   // stable pattern: cloud pixels are blended in-engine, so frame-varying jitter would flicker
+    float jitter = LIGN(i.pos.xy, frame.prevCamDelta.w);
     float transmittance = 1.0;
     float3 accum = 0.0;
     float firstHitT = -1.0;
 
     float3 sunCol = key.color;
-    float3 skyTop = LSky(float3(0, 1, 0), frame, 5, 2) * 1.5;
+    float3 skyTop = LSky(float3(0, 1, 0), frame, 4, 2) * 1.5;
     float3 glowDir = normalize(float3(sunDir.x, 0.10, sunDir.z) + float3(1e-4, 0, 0));
-    float3 warmUnder = LSky(glowDir, frame, 6, 3) * 0.9;           // sunrise/sunset light bouncing under the deck
+    float3 warmUnder = LSky(glowDir, frame, 5, 2) * 1.5;           // sunrise/sunset light bouncing under the deck
     float sunLow = saturate(1.0 - sunDir.y * 3.0);
 
     if (slab) {
@@ -165,14 +165,14 @@ CloudOut CloudsPS(VSOut i) {
                 [unroll]
                 for (int m = 0; m < 3; m++) {
                     float ph = lerp(HG(cosTheta, 0.80 * c), HG(cosTheta, -0.30 * c), 0.22) * 4.0 * L_PI * 0.14;
-                    sunTerm += a * exp(-od * 0.115 * b) * (0.28 + ph);
+                    sunTerm += a * exp(-od * 0.085 * b) * (0.28 + ph);
                     a *= 0.5; b *= 0.5; c *= 0.5;
                 }
                 float powder = 1.0 - exp(-density * 5.0);
                 sunTerm *= lerp(1.0, powder * 1.6, 0.5);
                 float rim = pow(saturate(cosTheta), 8.0) * (1.0 - saturate(od * 0.25)) * 2.5;   // silver lining
-                float3 col = sunCol * (sunTerm + rim) * lerp(1.0, 0.22, rainL)
-                           + lerp(warmUnder, skyTop, saturate(hN * 1.3)) * (0.55 + 0.4 * exp(-od * 0.05)) * lerp(1.0, 0.45, rainL)
+                float3 col = sunCol * 1.5 * (sunTerm + rim) * lerp(1.0, 0.22, rainL)
+                           + lerp(warmUnder * 0.30 + skyTop * 0.10, skyTop * 0.55 + warmUnder * 0.15, saturate(hN * 1.4)) * (0.45 + 0.55 * exp(-od * 0.04)) * lerp(1.0, 0.45, rainL)
                            + sunCol * 0.05 * sunLow * (1.0 - hN);
                 float stepAlpha = 1.0 - exp(-density * dt * 0.05);
                 accum += transmittance * col * stepAlpha;
