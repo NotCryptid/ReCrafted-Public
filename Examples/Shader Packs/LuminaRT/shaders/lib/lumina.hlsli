@@ -1,0 +1,521 @@
+#pragma once
+// LuminaRT shared library (original implementation).
+// Requires FrameConstants (frame.hlsli) and pack_config.hlsli to be included first.
+//
+//  * Scene encoding   : pack-drawn pixels are stored as radiance / L_SCENE_K with alpha = L_SCENE_A so the first
+//                       composite stage can restore full HDR from the 8-bit scene target. Pixels the pack did not draw
+//                       (entities, particles, outlines) keep alpha = 1 and are read as-is.
+//  * Atmosphere       : single-scattering Rayleigh + Mie integration used for the sky, aerial perspective and ambient light.
+//  * Key light        : sun / moon (Overworld), a fixed cold light in the End.
+//  * Ray tracing      : inline DXR helpers that work from pixel shaders (indices travel in FrameConstants.rtOrigin.w).
+
+#ifndef LEAF_CLUMPS
+#define LEAF_CLUMPS 1
+#endif
+
+static const float L_PI = 3.14159265;
+static const float L_SCENE_K = 4.0;
+static const float L_SCENE_A = 0.5;
+
+float3 LSrgbToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
+float3 LLinearToSrgb(float3 c) {
+    c = saturate(c);
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+float LLuma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+float LHash11(float n) { return frac(sin(n * 127.1) * 43758.5453); }
+float LHash21(float2 p) {
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+float3 LHash33(float3 p) {
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.xxy + p.yxx) * p.zyx);
+}
+float LIGN(float2 px, float frameIdx) {
+    float2 p = px + frameIdx * float2(5.588238, 5.588238);
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+uint LDimension(ConstantBuffer<FrameConstants> frame) { return (uint)(frame.frameMeta.y + 0.5); }
+
+// MARK: - Atmosphere
+
+float2 LRaySphere(float3 ro, float3 rd, float r) {
+    float b = dot(ro, rd);
+    float c = dot(ro, ro) - r * r;
+    float d = b * b - c;
+    if (d < 0.0) return float2(-1.0, -1.0);
+    d = sqrt(d);
+    return float2(-b - d, -b + d);
+}
+
+static const float L_RE = 6360e3;
+static const float L_RA = 6420e3;
+static const float L_HR = 7994.0;
+static const float L_HM = 1200.0;
+static const float3 L_BETA_R = float3(5.8e-6, 13.5e-6, 33.1e-6);
+static const float3 L_BETA_O = float3(0.65e-6, 1.881e-6, 0.085e-6);   // ozone absorption (blue twilight, purple zenith)
+
+/// Single-scattering sky radiance along `rd` for a sun in direction `sd`. Looking below the horizon is clamped to it.
+float3 LAtmosphere(float3 rd, float3 sd, int nv, int nl, float aerosol) {
+    float3 ro = float3(0.0, L_RE + 60.0, 0.0);
+    rd = normalize(float3(rd.x, max(rd.y, 0.004), rd.z));
+    float tmax = LRaySphere(ro, rd, L_RA).y;
+    float betaM = 21e-6 * aerosol;
+    float odR = 0.0, odM = 0.0, odO = 0.0;
+    float3 sumR = 0.0, sumM = 0.0;
+    float mu = dot(rd, sd);
+    [loop]
+    for (int i = 0; i < nv; i++) {
+        // quadratic spacing: dense near the viewer where the air is thick, long reach for horizon rays
+        float u0 = float(i) / float(nv), u1 = float(i + 1) / float(nv);
+        float t = tmax * 0.5 * (u0 * u0 + u1 * u1);
+        float seg = tmax * (u1 * u1 - u0 * u0);
+        float3 p = ro + rd * t;
+        float h = max(length(p) - L_RE, 0.0);
+        float hr = exp(-h / L_HR) * seg;
+        float hm = exp(-h / L_HM) * seg;
+        float ho = max(0.0, 1.0 - abs(h - 25000.0) / 15000.0) * seg;
+        odR += hr;
+        odM += hm;
+        odO += ho;
+        float tl = LRaySphere(p, sd, L_RA).y;
+        float sl = tl / float(nl);
+        float olR = 0.0, olM = 0.0, olO = 0.0;
+        bool blocked = false;
+        for (int j = 0; j < nl; j++) {
+            float3 pl = p + sd * (sl * (float(j) + 0.5));
+            float hl = length(pl) - L_RE;
+            if (hl < 0.0) { blocked = true; break; }
+            olR += exp(-hl / L_HR) * sl;
+            olM += exp(-hl / L_HM) * sl;
+            olO += max(0.0, 1.0 - abs(hl - 25000.0) / 15000.0) * sl;
+        }
+        if (!blocked) {
+            float3 att = exp(-(L_BETA_R * (odR + olR) + betaM * 1.1 * (odM + olM) + L_BETA_O * (odO + olO)));
+            sumR += hr * att;
+            sumM += hm * att;
+        }
+    }
+    float g = 0.72;
+    float phaseR = 3.0 / (16.0 * L_PI) * (1.0 + mu * mu);
+    float phaseM = 3.0 / (8.0 * L_PI) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
+    return sumR * L_BETA_R * phaseR + sumM * betaM * phaseM;
+}
+
+/// Sun light that reaches the ground after Rayleigh/Mie extinction (orange-red toward the horizon). Not normalised.
+float3 LSunTransmittance(float sunY, float aerosol) {
+    float y = max(sunY, 0.0);
+    float zenithDeg = degrees(acos(saturate(y)));
+    float airmass = 1.0 / (y + 0.15 * pow(max(93.885 - zenithDeg, 0.05), -1.253));
+    airmass = min(airmass, 26.0);
+    float3 tau = (L_BETA_R * L_HR + 21e-6 * aerosol * 1.1 * L_HM + L_BETA_O * 15000.0) * airmass;
+    return exp(-tau * 0.62);
+}
+
+// MARK: - Light and sky
+
+struct LLight {
+    float3 dir;     // direction from the surface toward the light
+    float3 color;   // irradiance colour (includes intensity); zero when the light is off
+    float  radius;  // tan of the angular radius, used for soft shadow jitter
+    float  night;   // 1 when the moon is the key light
+};
+
+static const float3 L_END_LIGHT_DIR = float3(-0.6325, 0.4743, 0.6120);   // normalize(-0.65, 0.49, 0.63)
+static const float3 L_END_PLANET_DIR = float3(0.1822, 0.2430, 0.9527);
+
+float LMoonIllum(float phase) {
+    float p = round(phase) % 8.0;
+    // Array layer 0 is the full moon, 4 the new moon.
+    float k = abs(p - 4.0) / 4.0;
+    return k;
+}
+
+float LAerosol(float haze) { return 1.0 + haze * 1.4; }
+
+LLight LKeyLight(ConstantBuffer<FrameConstants> frame) {
+    LLight l;
+    uint dim = LDimension(frame);
+    if (dim == 2u) {
+        l.dir = L_END_LIGHT_DIR;
+        l.color = float3(1.0, 0.92, 0.78) * 2.3;
+        l.radius = 0.004;
+        l.night = 0.0;
+        return l;
+    }
+    if (dim == 1u) {
+        l.dir = float3(0.0, 1.0, 0.0);
+        l.color = 0.0;
+        l.radius = 0.0;
+        l.night = 0.0;
+        return l;
+    }
+    float3 sun = normalize(frame.sun.xyz);
+    float3 moon = normalize(frame.moon.xyz);
+    float rain = frame.sun.w;   // 1 - rain level
+    float aer = LAerosol(float(ATMOSPHERE_HAZE));
+    if (sun.y > -0.05) {
+        l.dir = sun;
+        float3 T = LSunTransmittance(sun.y, aer);
+        float horizonFade = smoothstep(-0.05, 0.035, sun.y);
+        l.color = T * 3.4 * horizonFade * lerp(0.18, 1.0, rain);
+        l.radius = 0.016;
+        l.night = 0.0;
+    } else {
+        l.dir = moon;
+        float w = smoothstep(-0.05, -0.20, sun.y);
+        float illum = lerp(0.35, 1.0, LMoonIllum(frame.moon.w));
+        l.color = float3(0.42, 0.55, 0.95) * 0.20 * illum * w * rain;
+        l.radius = 0.02;
+        l.night = 1.0;
+    }
+    return l;
+}
+
+float3 LEndStars(float3 d) {
+    // Cube-cell star field: one star per cell, hashed position/brightness/temperature.
+    float3 p = d * 210.0;
+    float3 cell = floor(p);
+    float3 f = p - cell;
+    float3 h = LHash33(cell);
+    float present = step(0.968, h.x);
+    float3 centre = 0.25 + 0.5 * LHash33(cell + 17.0);
+    float r = length(f - centre);
+    float size = lerp(0.10, 0.28, h.y * h.y);
+    float s = saturate(1.0 - r / size);
+    s = s * s * (3.0 - 2.0 * s);
+    float temp = LHash11(h.z * 91.7);
+    float3 tint = lerp(float3(1.0, 0.72, 0.5), float3(0.7, 0.82, 1.0), temp);
+    float bright = lerp(0.25, 1.6, h.y * h.y * h.y);
+    return tint * s * present * bright;
+}
+
+float LNoise3(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = LHash21(i.xy + i.z * 37.7), n100 = LHash21(i.xy + float2(1, 0) + i.z * 37.7);
+    float n010 = LHash21(i.xy + float2(0, 1) + i.z * 37.7), n110 = LHash21(i.xy + float2(1, 1) + i.z * 37.7);
+    float n001 = LHash21(i.xy + (i.z + 1) * 37.7), n101 = LHash21(i.xy + float2(1, 0) + (i.z + 1) * 37.7);
+    float n011 = LHash21(i.xy + float2(0, 1) + (i.z + 1) * 37.7), n111 = LHash21(i.xy + float2(1, 1) + (i.z + 1) * 37.7);
+    return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y),
+                lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
+}
+
+/// The End: a near-black void with sparse white stars, a huge dim gas giant with a thin bright limb, and a warm grey haze band on the
+/// horizon (the planet's ring system seen edge-on) that fades the distant islands into the dark.
+float3 LEndSky(float3 d, bool withStars) {
+    float3 P = L_END_PLANET_DIR;
+    float3 col = float3(0.0035, 0.0035, 0.0055);
+
+    // horizon haze band (ring plane edge-on): bright, warm grey, streaked horizontally
+    float streak = 0.86 + 0.14 * sin(d.y * 140.0 + LNoise3(float3(d.y * 30.0, 0.0, 0.0)) * 5.0);
+    float band = exp(-abs(d.y - 0.015) * 11.0) * smoothstep(-0.18, 0.0, d.y);
+    col += float3(0.46, 0.41, 0.33) * band * streak * 0.52;
+    col += float3(0.10, 0.09, 0.075) * exp(-max(d.y, 0.0) * 2.6) * 0.5;
+
+    if (withStars) {
+        float3 st = LEndStars(d);
+        float g = LLuma(st);
+        col += (float3(g, g, g) * 0.85 + st * 0.15) * 1.7 * saturate(1.0 - band * 2.0);
+    }
+
+    // planet: translucent, dim disc that tints what lies behind it, plus a thin bright rim on the sun-facing limb
+    float cosA = dot(d, P);
+    const float R = 0.43;
+    float sinR = sin(R);
+    float3 x = d - P * cosA;
+    float sinA = length(x);
+    float ang = acos(clamp(cosA, -1.0, 1.0));
+    float3 Lp = normalize(float3(0.75, 0.25, -0.2));
+    if (cosA > 0.0) {
+        float rel = ang / R;
+        if (rel < 1.0) {
+            float nz = sqrt(saturate(1.0 - (sinA * sinA) / (sinR * sinR)));
+            float3 n = normalize(x / sinR - P * nz);
+            float lit = saturate(dot(n, Lp) * 0.5 + 0.5);
+            float3 body = float3(0.085, 0.078, 0.066) * (0.55 + 0.9 * lit);
+            body += float3(0.07, 0.065, 0.055) * (1.0 - nz) * lit;
+            col = lerp(col * 0.55, body + col * 0.3, 0.88);
+            // atmospheric limb
+            float limb = smoothstep(0.90, 1.0, rel);
+            col += float3(0.55, 0.57, 0.65) * limb * (0.15 + 0.85 * saturate(dot(normalize(x + 1e-6), Lp.xyz) * 0.5 + 0.5)) * 0.55;
+        } else {
+            float o = ang - R;
+            col += float3(0.5, 0.52, 0.6) * exp(-o * 90.0) * 0.12;
+        }
+    }
+    return col;
+}
+
+float3 LEndFog(float3 d) {
+    float band = exp(-abs(d.y - 0.02) * 6.0);
+    return float3(0.075, 0.068, 0.056) + float3(0.20, 0.18, 0.145) * band * 0.55;
+}
+
+/// Sky radiance in direction `d` (without sun/moon discs): used by the sky pass, reflections and fog.
+float3 LSky(float3 d, ConstantBuffer<FrameConstants> frame, int nv, int nl) {
+    uint dim = LDimension(frame);
+    if (dim == 2u) return LEndSky(d, false);
+    if (dim == 1u) return LSrgbToLinear(frame.fogRGB.rgb);
+    float3 sun = normalize(frame.sun.xyz);
+    float3 moon = normalize(frame.moon.xyz);
+    float aer = LAerosol(float(ATMOSPHERE_HAZE));
+    float rain = frame.sun.w;
+    float3 col = LAtmosphere(d, sun, nv, nl, aer) * 11.0;
+    float illum = lerp(0.35, 1.0, LMoonIllum(frame.moon.w));
+    if (moon.y > -0.15) col += LAtmosphere(d, moon, max(4, nv / 2), max(2, nl - 1), aer) * 11.0 * float3(0.35, 0.5, 1.0) * 0.035 * illum;
+    col += float3(0.0030, 0.0042, 0.0085);
+    float l = LLuma(col);
+    col = lerp(float3(l, l * 1.02, l * 1.06) * 0.7, col, lerp(0.35, 1.0, rain));
+    col /= 1.0 + 0.3 * LLuma(col);   // soft shoulder: the aureole stays bright without swallowing the frame
+    return col;
+}
+
+/// Hemispheric ambient light arriving at a surface with normal `n`.
+float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
+    uint dim = LDimension(frame);
+    if (dim == 2u) {
+        float3 c = lerp(float3(0.030, 0.028, 0.034), float3(0.075, 0.07, 0.078), n.y * 0.5 + 0.5);
+        c += float3(0.9, 0.85, 0.7) * 0.03 * (0.5 + 0.5 * dot(n, L_END_LIGHT_DIR));
+        return c;
+    }
+    if (dim == 1u) return LSrgbToLinear(frame.fogRGB.rgb) * 0.55 + 0.05;
+    float3 up = LSky(float3(0.0, 1.0, 0.0), frame, 6, 3);
+    float3 side = LSky(normalize(float3(n.x, 0.35, n.z) + float3(1e-4, 0.0, 0.0)), frame, 6, 3);
+    float horiz = 1.0 - abs(n.y);
+    float3 amb = up * (0.5 + 0.5 * n.y) * 0.55 + side * horiz * 0.75;
+    // ground bounce: warm light reflected up from lit terrain
+    float3 bounce = key.color * max(key.dir.y, 0.0) * 0.12 * float3(0.95, 0.85, 0.65) * (0.5 - 0.5 * n.y);
+    return amb * 1.0 + bounce;
+}
+
+/// Aerial perspective: extinction of `col` over `dist` blocks toward the atmosphere colour in `viewDir` (surface -> far).
+float3 LApplyFog(float3 col, float dist, float3 viewDir, ConstantBuffer<FrameConstants> frame, float vanillaFog) {
+    float3 fogCol;
+    float amount;
+    if (frame.fogColor.w > 0.5) {
+        fogCol = frame.fogColor.rgb;
+        amount = vanillaFog;
+    } else {
+        uint dim = LDimension(frame);
+        if (dim == 2u) {
+            fogCol = LEndFog(viewDir);
+            amount = max(vanillaFog, 1.0 - exp(-dist * 0.0042));
+        } else if (dim == 1u) {
+            fogCol = LSrgbToLinear(frame.fogRGB.rgb);
+            amount = vanillaFog;
+        } else {
+            float h = float(ATMOSPHERE_HAZE);
+            float dens = 0.0007 + 0.0014 * h;
+            amount = max(vanillaFog, 1.0 - exp(-dist * dens));
+            fogCol = LSky(float3(viewDir.x, max(viewDir.y, 0.03), viewDir.z), frame, 8, 3);
+        }
+    }
+    return lerp(col, fogCol, saturate(amount));
+}
+
+float LVanillaFog(float dist, ConstantBuffer<FrameConstants> frame) {
+    if (frame.settings.z < 0.5) return 0.0;
+    float f = smoothstep(frame.fog.x, max(frame.fog.y, frame.fog.x + 1.0), dist);
+    if (frame.envFog.y > 0.0) f = max(f, saturate((dist - frame.envFog.x) / max(frame.envFog.y - frame.envFog.x, 1e-3)));
+    return f;
+}
+
+// MARK: - Inline ray tracing from pixel shaders
+
+bool LRTReady(ConstantBuffer<FrameConstants> frame) {
+    return (asuint(frame.rtOrigin.w) & 0xFFFFu) != 0u;
+}
+
+struct LRTHit {
+    bool   hit;
+    float  t;
+    float3 normal;
+    float3 albedo;
+    float  emissive;
+    float  skyLight;
+    uint   layer;
+};
+
+bool LTraceShadow(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax) {
+    uint tlasIdx = asuint(frame.rtOrigin.w) & 0xFFFFu;
+    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
+    RayDesc ray;
+    ray.Origin = relOrigin - frame.rtOrigin.xyz;
+    ray.Direction = dir;
+    ray.TMin = 0.01;
+    ray.TMax = tMax;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> q;
+    q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+    q.Proceed();
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+/// Closest hit with surface data from the per-quad metadata. `blockTex` is the heap index of the block atlas (0 = flat colour).
+LRTHit LTraceClosest(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
+    LRTHit r;
+    r.hit = false; r.t = tMax; r.normal = float3(0, 1, 0); r.albedo = 0.0; r.emissive = 0.0; r.skyLight = 1.0; r.layer = 0u;
+    uint pk = asuint(frame.rtOrigin.w);
+    uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
+    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
+    RayDesc ray;
+    ray.Origin = relOrigin - frame.rtOrigin.xyz;
+    ray.Direction = dir;
+    ray.TMin = 0.02;
+    ray.TMax = tMax;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+    q.Proceed();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return r;
+    r.hit = true;
+    r.t = q.CommittedRayT();
+    if (metaIdx == 0u) { r.albedo = 0.4; return r; }
+
+    uint prim = q.CommittedPrimitiveIndex();
+    StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
+    uint4 meta = metaBuf[prim >> 1];
+    float3 nrm = float3(meta.x & 1023u, (meta.x >> 10) & 1023u, (meta.x >> 20) & 1023u) / 1023.0 * 2.0 - 1.0;
+    float nl2 = dot(nrm, nrm);
+    r.normal = nl2 > 1e-5 ? nrm * rsqrt(nl2) : float3(0, 1, 0);
+    if (dot(r.normal, -dir) < 0.0) r.normal = -r.normal;
+    float3 tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
+    r.emissive = float((meta.y >> 24) & 255u) / 255.0;
+    uint layer = meta.z & 0xFFFFu;
+    r.layer = layer;
+    r.skyLight = float((meta.z >> 16) & 255u) / 255.0;
+    float2 bary = q.CommittedTriangleBarycentrics();
+    float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
+    float2 uv2 = (prim & 1u) == 0u ? float2(1, 1) : float2(0, 1);
+    float2 qf = bary.x * uv1 + bary.y * uv2;
+    float2 r0 = float2(meta.w & 255u, (meta.w >> 8) & 255u);
+    float2 r1 = float2((meta.w >> 16) & 255u, (meta.w >> 24) & 255u);
+    float2 texUV = (r0 + (r1 - r0) * qf) / 16.0;
+    if (blockTex != 0u) {
+        Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
+        r.albedo = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 2.0).rgb * tint;
+    } else {
+        r.albedo = tint * 0.5;
+    }
+    return r;
+}
+
+/// Orthonormal basis around `n` and a direction inside a cone / cosine hemisphere.
+void LBasis(float3 n, out float3 t, out float3 b) {
+    float3 up = abs(n.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0);
+    t = normalize(cross(up, n));
+    b = cross(n, t);
+}
+float3 LConeDir(float3 axis, float tanRadius, float2 xi) {
+    float3 t, b;
+    LBasis(axis, t, b);
+    float a = 6.2831853 * xi.x;
+    float r = sqrt(xi.y) * tanRadius;
+    return normalize(axis + (t * cos(a) + b * sin(a)) * r);
+}
+float3 LCosineDir(float3 n, float2 xi) {
+    float3 t, b;
+    LBasis(n, t, b);
+    float r = sqrt(xi.x), a = 6.2831853 * xi.y;
+    return normalize(t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(saturate(1.0 - xi.x)));
+}
+
+/// Cheap lighting of a ray hit (for reflections): sky ambient, unshadowed key light scaled by its sky exposure.
+float3 LShadeHit(LRTHit h, ConstantBuffer<FrameConstants> frame, LLight key, float3 ambient) {
+    float ndl = saturate(dot(h.normal, key.dir));
+    float sk = h.skyLight;
+    float3 lit = ambient * (0.25 + 0.75 * sk * sk) + key.color * ndl * smoothstep(0.2, 0.9, sk) * 0.85;
+    lit += float3(1.0, 0.62, 0.28) * h.emissive * 2.2;
+    return h.albedo * lit;
+}
+
+// MARK: - Material classes (table uploaded by the engine; see MaterialClass in Sources/ReCrafted/MaterialTable.swift)
+
+static const uint MAT_STANDARD = 0, MAT_GRASS = 1, MAT_LEAVES = 2, MAT_PLANT = 3, MAT_OBSIDIAN = 4, MAT_METAL = 5, MAT_POLISHED = 6,
+                  MAT_GLASS = 7, MAT_ICE = 8, MAT_WATER = 9, MAT_CLOTH = 10, MAT_WOOD = 11, MAT_GRANULAR = 12, MAT_EMISSIVE = 13, MAT_STONE = 14;
+
+uint LMaterial(ConstantBuffer<FrameConstants> frame, uint layer) {
+    uint idx = asuint(frame.frameMeta.w);
+    if (idx == 0u || idx > 0xFFFFu) return MAT_STANDARD;
+    ByteAddressBuffer mt = ResourceDescriptorHeap[idx];
+    return mt.Load(layer * 4u);
+}
+
+/// Wind displacement direction/amount (-1..1 on both axes) at a world position.
+float2 LWind(float3 wpos, float t) {
+    float a = sin(t * 1.3 + wpos.x * 0.55 + wpos.z * 0.35);
+    float b = sin(t * 2.7 + wpos.z * 1.15 - wpos.x * 0.4);
+    float g = 0.6 + 0.4 * sin(t * 0.37 + wpos.x * 0.05);   // slow gusts
+    return float2(a * 0.7 + b * 0.3, b * 0.6 - a * 0.2) * g;
+}
+
+/// Shadow ray through foliage: opaque blocks block the light, leaf quads only where the leaf texel is solid, and then only
+/// partly (light that makes it through is tinted by the leaf). Returns RGB transmittance in [0,1]. Dappled light under canopies.
+float3 LShadowTransmit(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
+    uint pk = asuint(frame.rtOrigin.w);
+    uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
+    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
+    float3 trans = 1.0;
+    float3 o = relOrigin - frame.rtOrigin.xyz;
+    float tLeft = tMax;
+    [loop]
+    for (int it = 0; it < 4; it++) {
+        RayDesc ray;
+        ray.Origin = o; ray.Direction = dir; ray.TMin = 0.01; ray.TMax = tLeft;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+        float th = q.CommittedRayT();
+        if (metaIdx == 0u || blockTex == 0u) return 0.0;
+        uint prim = q.CommittedPrimitiveIndex();
+        StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
+        uint4 meta = metaBuf[prim >> 1];
+        uint layer = meta.z & 0xFFFFu;
+        if (LMaterial(frame, layer) != MAT_LEAVES) return 0.0;
+        float2 bary = q.CommittedTriangleBarycentrics();
+        float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
+        float2 uv2 = (prim & 1u) == 0u ? float2(1, 1) : float2(0, 1);
+        float2 qf = bary.x * uv1 + bary.y * uv2;
+        float2 r0 = float2(meta.w & 255u, (meta.w >> 8) & 255u);
+        float2 r1 = float2((meta.w >> 16) & 255u, (meta.w >> 24) & 255u);
+        float2 texUV = (r0 + (r1 - r0) * qf) / 16.0;
+        Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
+        float4 tx = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 0.0);
+        if (tx.a >= 0.5) {
+            float3 tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
+            float3 leaf = saturate(tx.rgb * tint * 3.0 + 0.04);
+            trans *= leaf * 0.30;
+            if (dot(trans, 1.0) < 0.01) return 0.0;
+        }
+        o += dir * (th + 0.02);
+        tLeft -= th + 0.02;
+        if (tLeft <= 0.05) break;
+    }
+    return trans;
+}
+
+/// Expanding rain-drop rings: returns the surface slope they add (two overlapping drop cycles per cell).
+float2 LRainRipple(float2 p, float t) {
+    float2 g = p * 2.2;
+    float2 cell = floor(g), f = frac(g);
+    float2 acc = 0.0;
+    [unroll]
+    for (int j = 0; j < 2; j++) {
+        float h = LHash21(cell + float(j) * 17.3);
+        float2 c = 0.2 + 0.6 * float2(LHash21(cell + float(j) * 3.1 + 1.7), LHash21(cell.yx + float(j) * 5.3 + 2.9));
+        float ph = frac(t * 0.85 + h);
+        float2 d = f - c;
+        float r = length(d);
+        float front = ph * 0.55;
+        float ring = sin((r - front) * 42.0) * exp(-abs(r - front) * 16.0) * (1.0 - ph) * step(r, 0.62);
+        acc += d / (r + 1e-3) * ring;
+    }
+    return acc * 0.30;
+}
+
+float LRainLevel(ConstantBuffer<FrameConstants> frame) { return saturate(1.0 - frame.sun.w); }

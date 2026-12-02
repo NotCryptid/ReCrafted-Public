@@ -1,0 +1,539 @@
+{
+  "title": "LuminaRT",
+  "mainScreen": "main",
+  "defaults": {
+    "HW_RAY_TRACING": true,
+    "RT_SHADOWS": true,
+    "RT_GI": true,
+    "RT_REFLECTIONS": true,
+    "TEMPORAL_DENOISE": true,
+    "RT_SAMPLES": 2,
+    "RT_RAY_STEPS": 16,
+    "RT_GI_INTENSITY": 0.48,
+    "RT_REFLECTION_STRENGTH": 0.42,
+    "VOLUMETRIC_CLOUDS": true,
+    "CLOUD_STEPS": 14,
+    "GOD_RAYS": true,
+    "GOD_RAY_STRENGTH": 0.6,
+    "ATMOSPHERE_HAZE": 0.55,
+    "PBR_SPECULAR": true,
+    "BUMP_MAPPING": true,
+    "WATER_WAVES": true,
+    "WATER_CAUSTICS": true,
+    "WATER_WAVE_HEIGHT": 0.35,
+    "PBR_ROUGHNESS": 0.38,
+    "LEAF_CLUMPS": true,
+    "PUDDLES": true,
+    "PUDDLE_INTENSITY": 1.0,
+    "TORCH_COLOR_TEMP": "warm",
+    "BLOCKLIGHT_STRENGTH": 1.15,
+    "TONEMAP_MODE": "iteration",
+    "EXPOSURE": 1.08,
+    "BLOOM_ENABLED": true,
+    "BLOOM_STRENGTH": 0.32,
+    "SATURATION": 1.12,
+    "CONTRAST": 1.06,
+    "WARMTH": 1.04,
+    "VIGNETTE_STRENGTH": 0.28,
+    "CHROMATIC_ABERRATION": false
+  },
+  "presets": [
+    {
+      "id": "ultra",
+      "label": "Ultra (Cinematic RT)",
+      "tooltip": "4-sample RTGI, 24-step SSRT, dense volumetric clouds and full cinematic post-processing.",
+      "values": {
+        "HW_RAY_TRACING": true,
+        "RT_SHADOWS": true,
+        "RT_GI": true,
+        "RT_REFLECTIONS": true,
+        "TEMPORAL_DENOISE": true,
+        "RT_SAMPLES": 4,
+        "RT_RAY_STEPS": 24,
+        "RT_GI_INTENSITY": 0.55,
+        "RT_REFLECTION_STRENGTH": 0.5,
+        "VOLUMETRIC_CLOUDS": true,
+        "CLOUD_STEPS": 20,
+        "GOD_RAYS": true,
+        "GOD_RAY_STRENGTH": 0.7,
+        "BLOOM_ENABLED": true,
+        "BLOOM_STRENGTH": 0.36,
+        "TONEMAP_MODE": "iteration"
+      }
+    },
+    {
+      "id": "high",
+      "label": "High (Balanced RT)",
+      "tooltip": "Balanced ray-traced lighting, reflections, and volumetric clouds.",
+      "values": {
+        "RT_SHADOWS": true,
+        "RT_GI": true,
+        "RT_REFLECTIONS": true,
+        "TEMPORAL_DENOISE": true,
+        "RT_SAMPLES": 2,
+        "RT_RAY_STEPS": 16,
+        "RT_GI_INTENSITY": 0.48,
+        "RT_REFLECTION_STRENGTH": 0.42,
+        "VOLUMETRIC_CLOUDS": true,
+        "CLOUD_STEPS": 14,
+        "GOD_RAYS": true,
+        "GOD_RAY_STRENGTH": 0.6,
+        "BLOOM_ENABLED": true,
+        "BLOOM_STRENGTH": 0.32,
+        "TONEMAP_MODE": "iteration"
+      }
+    },
+    {
+      "id": "medium",
+      "label": "Medium (Fast RT)",
+      "tooltip": "Fast RT contact shadows + reflections with lighter cloud marching.",
+      "values": {
+        "RT_SHADOWS": true,
+        "RT_GI": false,
+        "RT_REFLECTIONS": true,
+        "TEMPORAL_DENOISE": true,
+        "RT_SAMPLES": 1,
+        "RT_RAY_STEPS": 12,
+        "RT_GI_INTENSITY": 0.35,
+        "RT_REFLECTION_STRENGTH": 0.35,
+        "VOLUMETRIC_CLOUDS": true,
+        "CLOUD_STEPS": 10,
+        "GOD_RAYS": true,
+        "GOD_RAY_STRENGTH": 0.35,
+        "BLOOM_ENABLED": true,
+        "BLOOM_STRENGTH": 0.28,
+        "TONEMAP_MODE": "iteration"
+      }
+    },
+    {
+      "id": "low",
+      "label": "Low (Rasterized)",
+      "tooltip": "Disables screen-space ray tracing for maximum FPS.",
+      "values": {
+        "RT_SHADOWS": false,
+        "RT_GI": false,
+        "RT_REFLECTIONS": false,
+        "TEMPORAL_DENOISE": false,
+        "RT_SAMPLES": 1,
+        "RT_RAY_STEPS": 8,
+        "VOLUMETRIC_CLOUDS": false,
+        "CLOUD_STEPS": 6,
+        "GOD_RAYS": false,
+        "BLOOM_ENABLED": true,
+        "BLOOM_STRENGTH": 0.22,
+        "TONEMAP_MODE": "iteration"
+      }
+    },
+    {
+      "id": "golden_hour",
+      "label": "Golden Hour",
+      "tooltip": "IterationRP-inspired warm sunset atmosphere with enhanced god rays and bloom.",
+      "values": {
+        "RT_SHADOWS": true,
+        "RT_GI": true,
+        "RT_REFLECTIONS": true,
+        "TEMPORAL_DENOISE": true,
+        "RT_SAMPLES": 2,
+        "RT_RAY_STEPS": 16,
+        "VOLUMETRIC_CLOUDS": true,
+        "CLOUD_STEPS": 16,
+        "GOD_RAYS": true,
+        "GOD_RAY_STRENGTH": 0.65,
+        "WARMTH": 1.22,
+        "EXPOSURE": 1.18,
+        "BLOOM_ENABLED": true,
+        "BLOOM_STRENGTH": 0.42,
+        "TONEMAP_MODE": "iteration"
+      }
+    }
+  ],
+  "screens": {
+    "main": {
+      "title": "LuminaRT Settings",
+      "columns": 2,
+      "controls": [
+        {
+          "id": "ray_tracing",
+          "type": "submenu",
+          "label": "Ray Tracing",
+          "submenu": "ray_tracing",
+          "tooltip": "Configure RTGI, contact shadows, reflections, and temporal denoising."
+        },
+        {
+          "id": "atmosphere",
+          "type": "submenu",
+          "label": "Atmosphere & Sky",
+          "submenu": "atmosphere",
+          "tooltip": "Volumetric clouds, sun shafts, and atmospheric scattering."
+        },
+        {
+          "id": "lighting_water",
+          "type": "submenu",
+          "label": "Lighting & Water",
+          "submenu": "lighting_water",
+          "tooltip": "PBR surface specular, micro-bump, waves, and caustics."
+        },
+        {
+          "id": "post_tone",
+          "type": "submenu",
+          "label": "Post-Processing & Tone",
+          "submenu": "post_tone",
+          "tooltip": "Iteration Filmic / AgX / ACES tonemapping, bloom, and grading."
+        },
+        {
+          "id": "TONEMAP_MODE",
+          "type": "choice",
+          "label": "Tone Mapper",
+          "default": "iteration",
+          "choices": [
+            {
+              "value": "iteration",
+              "label": "Iteration Filmic"
+            },
+            {
+              "value": "agx",
+              "label": "AgX"
+            },
+            {
+              "value": "aces",
+              "label": "ACES"
+            },
+            {
+              "value": "vanilla",
+              "label": "Vanilla"
+            }
+          ]
+        },
+        {
+          "id": "EXPOSURE",
+          "type": "slider",
+          "label": "Exposure",
+          "default": 1.08,
+          "min": 0.5,
+          "max": 2.0,
+          "step": 0.04,
+          "format": "%.2f"
+        },
+        {
+          "id": "HW_RAY_TRACING",
+          "type": "toggle",
+          "label": "Hardware DXR Ray Tracing",
+          "default": true,
+          "tooltip": "Use native GPU RT Cores (DXR Tier 1.1 RayQuery) for off-screen 3D shadows, GI, and reflections."
+        },
+        {
+          "id": "btn_golden",
+          "type": "button",
+          "label": "Apply Golden Hour",
+          "action": {
+            "type": "applyPreset",
+            "preset": "golden_hour"
+          }
+        }
+      ]
+    },
+    "ray_tracing": {
+      "title": "Ray Tracing",
+      "columns": 2,
+      "controls": [
+        {
+          "id": "HW_RAY_TRACING",
+          "type": "toggle",
+          "label": "Hardware DXR Ray Tracing",
+          "default": true,
+          "tooltip": "Use native GPU RT Cores (DXR Tier 1.1 RayQuery) for off-screen 3D shadows, GI, and reflections."
+        },
+        {
+          "id": "RT_SHADOWS",
+          "type": "toggle",
+          "label": "RT Contact Shadows",
+          "default": true,
+          "tooltip": "3D DXR shadow rays (or SSRT contact shadows) toward the sun."
+        },
+        {
+          "id": "RT_GI",
+          "type": "toggle",
+          "label": "Ray-Traced GI",
+          "default": true,
+          "tooltip": "Hemisphere multi-bounce indirect lighting + RTAO."
+        },
+        {
+          "id": "RT_REFLECTIONS",
+          "type": "toggle",
+          "label": "RT Reflections",
+          "default": true,
+          "tooltip": "Fresnel screen-space ray-traced reflections."
+        },
+        {
+          "id": "TEMPORAL_DENOISE",
+          "type": "toggle",
+          "label": "Temporal Denoiser",
+          "default": true,
+          "tooltip": "Reprojects previous frame HDR history for smooth RTGI."
+        },
+        {
+          "id": "RT_SAMPLES",
+          "type": "slider",
+          "label": "RT GI Samples",
+          "default": 2,
+          "min": 1,
+          "max": 6,
+          "step": 1,
+          "format": "%d"
+        },
+        {
+          "id": "RT_RAY_STEPS",
+          "type": "slider",
+          "label": "Ray March Steps",
+          "default": 16,
+          "min": 6,
+          "max": 32,
+          "step": 2,
+          "format": "%d"
+        },
+        {
+          "id": "RT_GI_INTENSITY",
+          "type": "slider",
+          "label": "RT GI Intensity",
+          "default": 0.48,
+          "min": 0.0,
+          "max": 1.2,
+          "step": 0.04,
+          "format": "%.2f"
+        },
+        {
+          "id": "RT_REFLECTION_STRENGTH",
+          "type": "slider",
+          "label": "RT Reflections",
+          "default": 0.42,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.04,
+          "format": "%.2f"
+        }
+      ]
+    },
+    "atmosphere": {
+      "title": "Atmosphere & Sky",
+      "columns": 2,
+      "controls": [
+        {
+          "id": "VOLUMETRIC_CLOUDS",
+          "type": "toggle",
+          "label": "Volumetric 3D Clouds",
+          "default": true
+        },
+        {
+          "id": "GOD_RAYS",
+          "type": "toggle",
+          "label": "Volumetric Sun Shafts",
+          "default": true
+        },
+        {
+          "id": "CLOUD_STEPS",
+          "type": "slider",
+          "label": "Cloud March Steps",
+          "default": 14,
+          "min": 4,
+          "max": 24,
+          "step": 2,
+          "format": "%d"
+        },
+        {
+          "id": "GOD_RAY_STRENGTH",
+          "type": "slider",
+          "label": "Sun Shaft Strength",
+          "default": 0.6,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.04,
+          "format": "%.2f"
+        },
+        {
+          "id": "ATMOSPHERE_HAZE",
+          "type": "slider",
+          "label": "Atmospheric Haze",
+          "default": 0.55,
+          "min": 0.0,
+          "max": 1.2,
+          "step": 0.05,
+          "format": "%.2f"
+        }
+      ]
+    },
+    "lighting_water": {
+      "title": "Lighting & Water",
+      "columns": 2,
+      "controls": [
+        {
+          "id": "PBR_SPECULAR",
+          "type": "toggle",
+          "label": "PBR Sun Specular",
+          "default": true
+        },
+        {
+          "id": "BUMP_MAPPING",
+          "type": "toggle",
+          "label": "Procedural Micro-Bump",
+          "default": true
+        },
+        {
+          "id": "WATER_WAVES",
+          "type": "toggle",
+          "label": "Animated Water Waves",
+          "default": true
+        },
+        {
+          "id": "WATER_CAUSTICS",
+          "type": "toggle",
+          "label": "Sun Glitter",
+          "default": true,
+          "tooltip": "Sparkling sun reflections on the ripples."
+        },
+        {
+          "id": "LEAF_CLUMPS",
+          "type": "toggle",
+          "label": "Fluffy Leaf Clumps",
+          "default": true,
+          "tooltip": "Replaces cube leaves with clumps of small leaf cards (nearby only)."
+        },
+        {
+          "id": "PUDDLES",
+          "type": "toggle",
+          "label": "Rain Puddles",
+          "default": true,
+          "tooltip": "Wet stone and mirror-like puddles with rain ripples while it rains."
+        },
+        {
+          "id": "PUDDLE_INTENSITY",
+          "type": "slider",
+          "label": "Puddle Intensity",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.5,
+          "step": 0.05,
+          "format": "%.2f"
+        },
+        {
+          "id": "WATER_WAVE_HEIGHT",
+          "type": "slider",
+          "label": "Wave Amplitude",
+          "default": 0.35,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "format": "%.2f"
+        },
+        {
+          "id": "PBR_ROUGHNESS",
+          "type": "slider",
+          "label": "Surface Roughness",
+          "default": 0.38,
+          "min": 0.1,
+          "max": 0.9,
+          "step": 0.02,
+          "format": "%.2f"
+        },
+        {
+          "id": "TORCH_COLOR_TEMP",
+          "type": "choice",
+          "label": "Torch Color Temp",
+          "default": "warm",
+          "choices": [
+            {
+              "value": "warm",
+              "label": "Warm Ember"
+            },
+            {
+              "value": "amber",
+              "label": "Deep Amber"
+            },
+            {
+              "value": "neutral",
+              "label": "Neutral"
+            }
+          ]
+        },
+        {
+          "id": "BLOCKLIGHT_STRENGTH",
+          "type": "slider",
+          "label": "Blocklight Intensity",
+          "default": 1.15,
+          "min": 0.5,
+          "max": 2.0,
+          "step": 0.05,
+          "format": "%.2f"
+        }
+      ]
+    },
+    "post_tone": {
+      "title": "Post-Processing & Tone",
+      "columns": 2,
+      "controls": [
+        {
+          "id": "BLOOM_ENABLED",
+          "type": "toggle",
+          "label": "Cinematic Bloom",
+          "default": true
+        },
+        {
+          "id": "CHROMATIC_ABERRATION",
+          "type": "toggle",
+          "label": "Chromatic Aberration",
+          "default": false
+        },
+        {
+          "id": "BLOOM_STRENGTH",
+          "type": "slider",
+          "label": "Bloom Intensity",
+          "default": 0.32,
+          "min": 0.0,
+          "max": 0.8,
+          "step": 0.02,
+          "format": "%.2f"
+        },
+        {
+          "id": "SATURATION",
+          "type": "slider",
+          "label": "Saturation",
+          "default": 1.12,
+          "min": 0.5,
+          "max": 1.6,
+          "step": 0.02,
+          "format": "%.2f"
+        },
+        {
+          "id": "CONTRAST",
+          "type": "slider",
+          "label": "Contrast",
+          "default": 1.06,
+          "min": 0.7,
+          "max": 1.4,
+          "step": 0.02,
+          "format": "%.2f"
+        },
+        {
+          "id": "WARMTH",
+          "type": "slider",
+          "label": "Color Warmth",
+          "default": 1.04,
+          "min": 0.7,
+          "max": 1.4,
+          "step": 0.02,
+          "format": "%.2f"
+        },
+        {
+          "id": "VIGNETTE_STRENGTH",
+          "type": "slider",
+          "label": "Vignette",
+          "default": 0.28,
+          "min": 0.0,
+          "max": 0.8,
+          "step": 0.02,
+          "format": "%.2f"
+        }
+      ]
+    }
+  },
+  "version": 2
+}
