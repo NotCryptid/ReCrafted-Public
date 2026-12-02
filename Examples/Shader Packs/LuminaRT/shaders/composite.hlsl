@@ -3,6 +3,11 @@
 #include "shaderpack.hlsli"
 #include "lib/lumina.hlsli"
 
+#ifndef GOD_RAY_QUALITY
+#define GOD_RAY_QUALITY 2
+#endif
+static const int kRaySamples = (GOD_RAY_QUALITY <= 1) ? 16 : (GOD_RAY_QUALITY == 2 ? 24 : 36);
+
 [RootSignature(RC_ROOTSIG)]
 float4 CompositePS(CompositeVSOut i) : SV_Target0 {
     ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_comp.frameIdx];
@@ -35,13 +40,13 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
             float2 toSun = sunUV - i.uv;
             float sunDist = length(toSun * aspect);
             // Cap the march length so the shafts stay a local effect even when the sun is far off-screen
-            float2 delta = toSun * min(1.0, 0.75 / max(sunDist, 1e-3)) / 24.0;
+            float2 delta = toSun * min(1.0, 0.75 / max(sunDist, 1e-3)) / float(kRaySamples);
             float2 pix = i.uv * float2(g_comp.outW, g_comp.outH);
             float dither = InterleavedGradientNoise(pix, frame.prevCamDelta.w);
             float2 suv = i.uv + delta * dither;
             float shaft = 0.0, wgt = 1.0, wsum = 0.0;
             [loop]
-            for (int s = 0; s < 24; s++) {
+            for (int s = 0; s < kRaySamples; s++) {
                 float2 q = suv;
                 float inside = (q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) ? 1.0 : 0.0;
                 float4 qs = SampleColortex(g_comp.inTex, q);
@@ -54,7 +59,7 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
             }
             shaft /= max(wsum, 1e-3);
             float cosV = saturate(dot(viewDir, sunDir));
-            float phase = pow(cosV, 5.0) * 0.9 + pow(cosV, 1.5) * 0.12;
+            float phase = pow(cosV, 4.0) * 0.7 + pow(cosV, 1.2) * 0.14;
             // Low sun: long, strong shafts. High sun: faint.
             float elevBoost = lerp(1.6, 0.45, smoothstep(0.03, 0.55, sunDir.y));
             float horizon = smoothstep(-0.12, 0.0, sunDir.y);

@@ -44,3 +44,7 @@ option.CHROMATIC_ABERRATION=Chromatic Aberration
 option.LEAF_CLUMPS=Fluffy Leaf Clumps
 option.PUDDLES=Rain Puddles
 option.PUDDLE_INTENSITY=Puddle Intensity
+option.RAIN_DRIPS=Rain Drips on Glass and Metal
+option.DUST_MOTES=Dust in Sunbeams
+option.GOD_RAY_QUALITY=Sun Shaft Quality
+option.CLOUD_QUALITY=Cloud Quality

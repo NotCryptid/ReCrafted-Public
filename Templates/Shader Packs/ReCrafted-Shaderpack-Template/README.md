@@ -16,6 +16,13 @@ Everything below is optional. A pack that ignores it keeps working exactly as be
 | `frame.frameMeta.w` | `asuint()` = bindless index of the **material table** (0 = none), see below |
 | `frame.rtOrigin.xyz` | ray-tracing origin offset: `ray.Origin = relPos - rtOrigin.xyz` |
 | `frame.rtOrigin.w` | `asuint()` = `tlasIndex \| (rtMetaIndex << 16)`; low 16 bits 0 = no TLAS yet |
+| `frame.waterEvents[12]` | recent water disturbances: `x, z` (world), birth time in seconds (compare with `frame.fog.z`), strength; zero = unused. Filled while the player wades, swims or splashes |
+
+### Water disturbances
+
+`frame.waterEvents` lets a water shader draw expanding rings where the player moved through water. See `LWaterEvents` in
+`LuminaRT/shaders/lib/lumina.hlsli`. Debug builds accept `RC_SHOT_RIPPLE="x,z,age,strength;..."` to place rings for screenshots, and
+`RC_SHOT_BURST=N` writes N consecutive frames for flicker diffs.
 
 ### Inline ray tracing from pixel shaders
 

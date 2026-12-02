@@ -9,6 +9,12 @@
 //  * Key light        : sun / moon (Overworld), a fixed cold light in the End.
 //  * Ray tracing      : inline DXR helpers that work from pixel shaders (indices travel in FrameConstants.rtOrigin.w).
 
+#ifndef RAIN_DRIPS
+#define RAIN_DRIPS 1
+#endif
+#ifndef DUST_MOTES
+#define DUST_MOTES 1
+#endif
 #ifndef LEAF_CLUMPS
 #define LEAF_CLUMPS 1
 #endif
@@ -276,6 +282,8 @@ float3 LSky(float3 d, ConstantBuffer<FrameConstants> frame, int nv, int nl) {
     return col;
 }
 
+float LRainLevelInv(ConstantBuffer<FrameConstants> frame) { return saturate(frame.sun.w); }
+
 /// Hemispheric ambient light arriving at a surface with normal `n`.
 float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
     uint dim = LDimension(frame);
@@ -290,6 +298,8 @@ float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
     float horiz = 1.0 - abs(n.y);
     float3 amb = up * (0.5 + 0.5 * n.y) * 0.55 + side * horiz * 0.75;
     // ground bounce: warm light reflected up from lit terrain
+    float twil = exp(-pow((normalize(frame.sun.xyz).y + 0.03) * 8.0, 2.0)) * LRainLevelInv(frame);
+    amb += float3(0.95, 0.60, 0.46) * 0.16 * twil * (0.6 + 0.4 * horiz) + float3(0.010, 0.013, 0.024);
     float3 bounce = key.color * max(key.dir.y, 0.0) * 0.12 * float3(0.95, 0.85, 0.65) * (0.5 - 0.5 * n.y);
     return amb * 1.0 + bounce;
 }
@@ -311,7 +321,7 @@ float3 LApplyFog(float3 col, float dist, float3 viewDir, ConstantBuffer<FrameCon
             amount = vanillaFog;
         } else {
             float h = float(ATMOSPHERE_HAZE);
-            float dens = 0.0007 + 0.0014 * h;
+            float dens = 0.0007 + 0.0014 * h + saturate(1.0 - frame.sun.w) * 0.0016;   // rain mist
             amount = max(vanillaFog, 1.0 - exp(-dist * dens));
             fogCol = LSky(float3(viewDir.x, max(viewDir.y, 0.03), viewDir.z), frame, 8, 3);
         }
@@ -453,8 +463,30 @@ float2 LWind(float3 wpos, float t) {
     return float2(a * 0.7 + b * 0.3, b * 0.6 - a * 0.2) * g;
 }
 
-/// Shadow ray through foliage: opaque blocks block the light, leaf quads only where the leaf texel is solid, and then only
-/// partly (light that makes it through is tinted by the leaf). Returns RGB transmittance in [0,1]. Dappled light under canopies.
+/// Alpha of the texel a ray hit on a traced quad (same cutoff as the pixel shaders: < 0.5 is see-through), plus tint and class.
+bool LHitTexel(ConstantBuffer<FrameConstants> frame, inout RayQuery<RAY_FLAG_FORCE_OPAQUE> q, uint metaIdx, uint blockTex,
+               out float4 tx, out float3 tint, out uint cls) {
+    uint prim = q.CommittedPrimitiveIndex();
+    StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
+    uint4 meta = metaBuf[prim >> 1];
+    uint layer = meta.z & 0xFFFFu;
+    cls = LMaterial(frame, layer);
+    float2 bary = q.CommittedTriangleBarycentrics();
+    float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
+    float2 uv2 = (prim & 1u) == 0u ? float2(1, 1) : float2(0, 1);
+    float2 qf = bary.x * uv1 + bary.y * uv2;
+    float2 r0 = float2(meta.w & 255u, (meta.w >> 8) & 255u);
+    float2 r1 = float2((meta.w >> 16) & 255u, (meta.w >> 24) & 255u);
+    float2 texUV = (r0 + (r1 - r0) * qf) / 16.0;
+    Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
+    tx = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 0.0);
+    tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
+    return true;
+}
+
+/// Shadow ray with per-texel alpha testing: transparent texels of any cutout block (grass, ferns, flowers, saplings, vines, crops,
+/// fences, panes, ladders, torches, leaves...) let the ray through. Solid texels block; foliage only partly (thin, tinted by the leaf),
+/// glass transmits with its colour, water absorbs a little. Returns RGB transmittance in [0,1].
 float3 LShadowTransmit(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
     uint pk = asuint(frame.rtOrigin.w);
     uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
@@ -463,7 +495,7 @@ float3 LShadowTransmit(ConstantBuffer<FrameConstants> frame, float3 relOrigin, f
     float3 o = relOrigin - frame.rtOrigin.xyz;
     float tLeft = tMax;
     [loop]
-    for (int it = 0; it < 4; it++) {
+    for (int it = 0; it < 5; it++) {
         RayDesc ray;
         ray.Origin = o; ray.Direction = dir; ray.TMin = 0.01; ray.TMax = tLeft;
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
@@ -472,31 +504,63 @@ float3 LShadowTransmit(ConstantBuffer<FrameConstants> frame, float3 relOrigin, f
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
         float th = q.CommittedRayT();
         if (metaIdx == 0u || blockTex == 0u) return 0.0;
-        uint prim = q.CommittedPrimitiveIndex();
-        StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
-        uint4 meta = metaBuf[prim >> 1];
-        uint layer = meta.z & 0xFFFFu;
-        if (LMaterial(frame, layer) != MAT_LEAVES) return 0.0;
-        float2 bary = q.CommittedTriangleBarycentrics();
-        float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
-        float2 uv2 = (prim & 1u) == 0u ? float2(1, 1) : float2(0, 1);
-        float2 qf = bary.x * uv1 + bary.y * uv2;
-        float2 r0 = float2(meta.w & 255u, (meta.w >> 8) & 255u);
-        float2 r1 = float2((meta.w >> 16) & 255u, (meta.w >> 24) & 255u);
-        float2 texUV = (r0 + (r1 - r0) * qf) / 16.0;
-        Texture2DArray<float4> atlas = ResourceDescriptorHeap[blockTex];
-        float4 tx = atlas.SampleLevel(g_pointWrap, float3(saturate(texUV), float(layer)), 0.0);
-        if (tx.a >= 0.5) {
-            float3 tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
-            float3 leaf = saturate(tx.rgb * tint * 3.0 + 0.04);
-            trans *= leaf * 0.30;
-            if (dot(trans, 1.0) < 0.01) return 0.0;
+        float4 tx; float3 tint; uint cls;
+        LHitTexel(frame, q, metaIdx, blockTex, tx, tint, cls);
+        if (cls == MAT_GLASS) {
+            // clear glass lets the sun through, stained glass tints it; opaque frame texels cast a real shadow
+            float3 gc = saturate(tx.rgb * tint * 1.7);
+            trans *= (tx.a > 0.85) ? gc * 0.25 : lerp(float3(1, 1, 1), gc, saturate(tx.a * 1.1));
+        } else if (cls == MAT_WATER) {
+            trans *= float3(0.62, 0.78, 0.88);
+        } else if (tx.a < 0.5) {
+            // transparent texel: nothing here
+        } else if (cls == MAT_LEAVES) {
+            trans *= saturate(tx.rgb * tint * 3.0 + 0.05) * 0.46;       // light filtered through a leaf: green, partial
+        } else if (cls == MAT_PLANT) {
+            trans *= saturate(tx.rgb * tint * 2.6 + 0.08) * 0.62;        // thin stems and blades: faint shadow
+        } else {
+            return 0.0;
         }
+        if (dot(trans, 1.0) < 0.01) return 0.0;
         o += dir * (th + 0.02);
         tLeft -= th + 0.02;
         if (tLeft <= 0.05) break;
     }
     return trans;
+}
+
+/// Short occlusion probe for contact AO: alpha-tested like the shadow rays, foliage occludes only weakly.
+/// Returns occlusion in [0,1] (distance weighted).
+float LOcclusionRay(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 dir, float tMax, uint blockTex) {
+    uint pk = asuint(frame.rtOrigin.w);
+    uint tlasIdx = pk & 0xFFFFu, metaIdx = pk >> 16;
+    RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[tlasIdx];
+    float3 o = relOrigin - frame.rtOrigin.xyz;
+    float acc = 0.0, tLeft = tMax;
+    float occ = 0.0;
+    [loop]
+    for (int it = 0; it < 3; it++) {
+        RayDesc ray;
+        ray.Origin = o; ray.Direction = dir; ray.TMin = 0.01; ray.TMax = tLeft;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+        float th = q.CommittedRayT();
+        if (metaIdx == 0u || blockTex == 0u) return 1.0;
+        float4 tx; float3 tint; uint cls;
+        LHitTexel(frame, q, metaIdx, blockTex, tx, tint, cls);
+        float w = 1.0;
+        if (cls == MAT_GLASS || cls == MAT_WATER) w = 0.0;
+        else if (tx.a < 0.5) w = 0.0;
+        else if (cls == MAT_LEAVES || cls == MAT_PLANT) w = 0.3;
+        if (w > 0.0) { occ = max(occ, w * saturate(1.0 - (acc + th) / tMax)); if (w >= 1.0) break; }
+        o += dir * (th + 0.02);
+        acc += th + 0.02;
+        tLeft -= th + 0.02;
+        if (tLeft <= 0.05) break;
+    }
+    return occ;
 }
 
 /// Expanding rain-drop rings: returns the surface slope they add (two overlapping drop cycles per cell).
@@ -519,3 +583,61 @@ float2 LRainRipple(float2 p, float t) {
 }
 
 float LRainLevel(ConstantBuffer<FrameConstants> frame) { return saturate(1.0 - frame.sun.w); }
+
+/// Rain drops that land on a vertical slick face and run down it: returns (normal offset xyz, wet mask).
+/// Columns of beads that gather, stop, and slide down leaving thin wet trails; plus tiny static droplets.
+float4 LRainDrips(float3 wp, float3 N, float t) {
+    float3 th = normalize(cross(N, float3(0, 1, 0)) + float3(1e-4, 0, 0));
+    float uw = dot(wp, th);
+    float u = uw * 4.0;
+    float v = wp.y;
+    float col = floor(u);
+    float fu = frac(u) - 0.5;
+    float h1 = LHash21(float2(col, 3.7 + floor(v * 0.5)));
+    float h2 = LHash21(float2(col * 1.7, 9.1));
+    // slow stop-and-go fall along the face (periodic in world height so every block shows droplets)
+    float speed = 0.05 + 0.07 * h1;
+    float ph = frac(t * speed + h2);
+    float stagger = 0.5 + 0.5 * sin(t * (0.6 + h1) + h2 * 20.0);
+    ph = frac(ph + 0.04 * stagger);
+    float period = 1.6;
+    float vloc = frac(v / period + h2) * period;
+    float pos = (1.0 - ph) * period;
+    float dy = vloc - pos;
+    float wobble = sin(v * 17.0 + h1 * 6.28) * 0.07 + sin(v * 41.0 + h2 * 9.0) * 0.03;
+    float lx = fu + wobble * saturate(dy);
+    float bead = smoothstep(0.34, 0.06, length(float2(lx, dy * 7.0)));
+    float trail = (dy > 0.0 && dy < 0.9) ? smoothstep(0.10, 0.0, abs(lx)) * (1.0 - dy / 0.9) * 0.7 : 0.0;
+    float present = step(0.55, LHash21(float2(col * 0.37, 1.3)));
+    bead *= present; trail *= present;
+    // static micro droplets
+    float2 g = float2(uw * 14.0, v * 14.0);
+    float2 cell = floor(g);
+    float hh = LHash21(cell + 5.1);
+    float2 fc = frac(g) - 0.5 - (float2(LHash21(cell + 1.3), LHash21(cell + 7.7)) - 0.5) * 0.5;
+    float micro = step(0.82, hh) * smoothstep(0.30, 0.10, length(fc));
+    float mask = saturate(max(bead, max(trail * 0.6, micro * 0.7)));
+    float3 off = th * (fu * -1.5 * max(bead, micro)) + float3(0, -(dy > 0 ? 0.6 : 0.0) * bead, 0);
+    return float4(off, mask);
+}
+
+/// Slope added by recent water disturbances (player splashes, wading rings): expanding, damped rings from FrameConstants.waterEvents.
+float2 LWaterEvents(ConstantBuffer<FrameConstants> frame, float2 xz, float t) {
+    float2 acc = 0.0;
+    [unroll]
+    for (int e = 0; e < 12; e++) {
+        float4 ev = frame.waterEvents[e];
+        if (ev.w <= 0.0) continue;
+        float age = t - ev.z;
+        if (age < 0.0 || age > 6.5) continue;
+        float2 d2 = xz - ev.xy;
+        float d = length(d2);
+        float R = age * 2.3 + 0.12;
+        float w = d - R;
+        float env = ev.w * exp(-age * 0.75);
+        // two trailing crests behind the front, widening and fading as the ring grows
+        float ring = exp(-w * w * (5.0 / (1.0 + age * 0.4))) * cos(w * 8.5) * 0.75;
+        acc += (d2 / (d + 1e-3)) * ring * env;
+    }
+    return acc * 1.3;
+}

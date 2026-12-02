@@ -151,7 +151,19 @@ float4 GlassColor(VSOut i, float4 c, ConstantBuffer<FrameConstants> frame, LLigh
     float3 lit = lerp(body, env * lerp(0.15, 1.0, skyVis), fr) + glint;
     float vf = LVanillaFog(i.dist, frame);
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5) lit = LApplyFog(lit, i.dist, normalize(i.relPos), frame, vf);
-    float alpha = min(max(c.a, fr * 0.9), 0.965);
+    float dripM = 0.0;
+#if RAIN_DRIPS
+    {
+        float rn = LRainLevel(frame) * smoothstep(0.86, 0.97, i.light.x);
+        if (rn > 0.02 && abs(n.y) < 0.5) {
+            float4 dr = LRainDrips(i.worldPos, n, frame.fog.z);
+            dripM = dr.w * rn;
+            // beads refract what is behind them: darker, slightly brighter rim from the sky
+            lit = lerp(lit, lit * 0.5 + env * 0.45 + 0.04, dripM);
+        }
+    }
+#endif
+    float alpha = min(max(max(c.a, fr * 0.9), dripM * 0.9), 0.965);
     return float4(lit / L_SCENE_K, alpha);
 }
 
@@ -174,14 +186,26 @@ float4 WaterColor(VSOut i) {
     uint mat = LMaterial(frame, uint(i.uvw.z + 0.5));
     if (mat != MAT_WATER) return GlassColor(i, c, frame, key, V, skyVis);
 
+    // Calm ponds: four horizontal rays from the surface; a shore within a few blocks on most sides means a small, sheltered pool
+    float calm = 0.0;
+    if (topFace && LRTReady(frame) && dist < 70.0) {
+        float3 p0 = i.relPos + float3(0.0, 0.07, 0.0);
+        float hits = 0.0;
+        hits += LTraceShadow(frame, p0, float3(1, 0, 0), 5.5) ? 1.0 : 0.0;
+        hits += LTraceShadow(frame, p0, float3(-1, 0, 0), 5.5) ? 1.0 : 0.0;
+        hits += LTraceShadow(frame, p0, float3(0, 0, 1), 5.5) ? 1.0 : 0.0;
+        hits += LTraceShadow(frame, p0, float3(0, 0, -1), 5.5) ? 1.0 : 0.0;
+        calm = smoothstep(1.5, 3.0, hits);
+    }
     float roughSlope = 0.0;
 #if WATER_WAVES
     if (topFace) {
         float amp = float(WATER_WAVE_HEIGHT) * 0.50;
         float2 sl = RippleSlope(i.worldPos.xz, t);
         float fade = 1.0 - smoothstep(40.0, 150.0, dist);   // far ripples would only alias
-        sl *= amp * fade;
+        sl *= amp * fade * lerp(1.0, 0.10, calm);
         float rainL = LRainLevel(frame);
+        rainL *= smoothstep(0.86, 0.97, i.light.x);
         if (rainL > 0.02) sl += LRainRipple(i.worldPos.xz, t) * rainL * 1.1 * lerp(1.0, 0.0, smoothstep(30.0, 90.0, dist));
         n = normalize(float3(-sl.x, 1.0, -sl.y));
         roughSlope = length(sl);
@@ -211,6 +235,15 @@ float4 WaterColor(VSOut i) {
         }
     }
 #endif
+
+    float ringGlow = 0.0;
+    if (topFace) {
+        float2 absXZ = float2(frame.cameraBlock.x, frame.cameraBlock.z) + frame.cameraFrac.xz + i.relPos.xz;
+        float2 es = LWaterEvents(frame, absXZ, t);
+        n = normalize(n + float3(-es.x, 0.0, -es.y));
+        roughSlope += length(es) * 0.6;
+        ringGlow = saturate(length(es) * 1.6);
+    }
 
     float ndv = saturate(dot(n, V));
     float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
@@ -256,8 +289,10 @@ float4 WaterColor(VSOut i) {
     float3 floorLit = floorAlb * skyIn * 0.9 * absorb;
     float3 body = lerp(deepCol, floorLit + deepCol * (1.0 - absorb) * 0.7, sawFloor ? saturate(absorb.g * 1.1) : 0.0);
 
+    float reflGlow = ringGlow;
     float reflW = lerp(fresnel, 1.0, 0.0) * lerp(0.35, 1.0, skyVis);
     float3 lit = lerp(body, refl, saturate(reflW)) + glitter;
+    lit += (env * 0.35 + key.color * 0.06 * skyVis + 0.015) * reflGlow;   // ripple crests catch the sky
 
     float vanillaFog = LVanillaFog(dist, frame);
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5)

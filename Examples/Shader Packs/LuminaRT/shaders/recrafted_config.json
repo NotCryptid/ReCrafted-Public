@@ -14,7 +14,7 @@
     "VOLUMETRIC_CLOUDS": true,
     "CLOUD_STEPS": 14,
     "GOD_RAYS": true,
-    "GOD_RAY_STRENGTH": 0.6,
+    "GOD_RAY_STRENGTH": 0.5,
     "ATMOSPHERE_HAZE": 0.55,
     "PBR_SPECULAR": true,
     "BUMP_MAPPING": true,
@@ -35,7 +35,11 @@
     "CONTRAST": 1.06,
     "WARMTH": 1.04,
     "VIGNETTE_STRENGTH": 0.28,
-    "CHROMATIC_ABERRATION": false
+    "CHROMATIC_ABERRATION": false,
+    "CLOUD_QUALITY": 2,
+    "RAIN_DRIPS": true,
+    "DUST_MOTES": true,
+    "GOD_RAY_QUALITY": 2
   },
   "presets": [
     {
@@ -330,6 +334,17 @@
           "default": true
         },
         {
+          "id": "CLOUD_QUALITY",
+          "type": "slider",
+          "label": "Cloud Quality",
+          "default": 2,
+          "min": 1,
+          "max": 3,
+          "step": 1,
+          "format": "%d",
+          "tooltip": "1 = fast, 2 = detailed erosion, 3 = highest step count."
+        },
+        {
           "id": "CLOUD_STEPS",
           "type": "slider",
           "label": "Cloud March Steps",
@@ -343,7 +358,7 @@
           "id": "GOD_RAY_STRENGTH",
           "type": "slider",
           "label": "Sun Shaft Strength",
-          "default": 0.6,
+          "default": 0.5,
           "min": 0.0,
           "max": 1.0,
           "step": 0.04,
@@ -358,6 +373,23 @@
           "max": 1.2,
           "step": 0.05,
           "format": "%.2f"
+        },
+        {
+          "id": "DUST_MOTES",
+          "type": "toggle",
+          "label": "Dust in Sunbeams",
+          "default": true,
+          "tooltip": "Volumetric sunbeams with floating dust motes (needs hardware ray tracing)."
+        },
+        {
+          "id": "GOD_RAY_QUALITY",
+          "type": "slider",
+          "label": "Sun Shaft Quality",
+          "default": 2,
+          "min": 1,
+          "max": 3,
+          "step": 1,
+          "format": "%d"
         }
       ]
     },
@@ -463,6 +495,13 @@
           "max": 2.0,
           "step": 0.05,
           "format": "%.2f"
+        },
+        {
+          "id": "RAIN_DRIPS",
+          "type": "toggle",
+          "label": "Rain Drips on Glass and Metal",
+          "default": true,
+          "tooltip": "Droplets that run down glass, ice, polished stone and metal while it rains."
         }
       ]
     },

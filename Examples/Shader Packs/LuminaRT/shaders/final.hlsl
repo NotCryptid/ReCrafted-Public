@@ -70,7 +70,7 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
     float vig = 1.0 - saturate(r2 * 1.7) * float(VIGNETTE_STRENGTH);
     mapped *= vig;
     // fine film grain, removes 8-bit banding in the smooth sky gradients
-    float grain = (InterleavedGradientNoise(uv * float2(g_comp.outW, g_comp.outH), frame.prevCamDelta.w + 3.0) - 0.5) * (0.9 / 255.0);
+    float grain = (InterleavedGradientNoise(uv * float2(g_comp.outW, g_comp.outH), 3.0) - 0.5) * (0.9 / 255.0);
     mapped += grain;
 
     float3 outc = saturate(mapped);

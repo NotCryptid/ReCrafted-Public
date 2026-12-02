@@ -264,51 +264,66 @@ float3 GrassBlades(float2 wxz, float3 baseAlb, float t, float3 N, out float3 bla
     return col;
 }
 
-/// Fluffy leaves: replaces the cube's cutout face by a clump of 16 small randomly oriented, textured leaf cards living inside the block.
-/// The pixel's view ray is intersected analytically with the cards (stable per-block hash, wind-swayed centres); the nearest solid
-/// texel wins, otherwise the ray passes through and the fragment is discarded so clumps overlap into a volume.
+/// Fluffy leaves: replaces the cube's cutout face by a clump of small, randomly oriented, textured leaf cards.
+/// The pixel's view ray is intersected analytically with the cards of its own cell and of the cell it runs into (so neighbouring leaf
+/// blocks share cards across their common face and a canopy reads as one connected mass); cards hash from absolute cell
+/// coordinates (stable, no shimmer) and sway in the wind. The nearest solid texel wins, otherwise the fragment is discarded so
+/// the ray continues into the interior.
 bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float time, out float3 rgb, out float3 cardN) {
     rgb = 0.0; cardN = N;
     Texture2DArray<float4> atlas = ResourceDescriptorHeap[g_root.blockTextures];
-    float3 cell = floor(wp - N * 0.5);
-    float3 o = wp - cell;
-    float3 rdi = rd / max(max(abs(rd.x), abs(rd.y)), abs(rd.z));
-    float3 lim = select(rd > 0.0, 1.0 - o, -o);
-    float3 tt = lim / (rd + select(rd >= 0.0, 1e-5, -1e-5));
-    float tExit = min(tt.x, min(tt.y, tt.z));
-    float best = tExit;
-    bool found = false;
+    float3 cell0 = floor(wp - N * 0.5);
     float lod = clamp(log2(max(dist, 1.0) * 0.18), 0.0, 3.0);
-    float2 wind = LWind(cell + 0.5, time * 1.3);
+    float best = 1e9;
+    bool found = false;
     [loop]
-    for (int k = 0; k < 16; k++) {
-        float3 h = LHash33(cell * 1.37 + float(k) * 7.13 + 0.5);
-        float3 h2 = LHash33(cell.zxy * 0.73 + float(k) * 3.31 + 11.0);
-        float3 c = 0.12 + 0.76 * h;
-        c.xz += wind * (0.045 + 0.05 * h2.z) * (0.3 + c.y);
-        float3 n = normalize(h2 * 2.0 - 1.0 + 1e-3);
-        float dn = dot(rd, n);
-        if (abs(dn) < 0.1) continue;
-        float t = dot(c - o, n) / dn;
-        if (t < 0.0 || t >= best) continue;
-        float3 hp = o + rd * t;
-        float3 d = hp - c;
-        float3 T, B;
-        LBasis(n, T, B);
-        float a = h.y * 6.2831853;
-        float ca = cos(a), sa = sin(a);
-        float u = dot(d, T) * ca - dot(d, B) * sa;
-        float v = dot(d, T) * sa + dot(d, B) * ca;
-        float sz = 0.30 + 0.14 * h.z;
-        if (abs(u) > sz || abs(v) > sz) continue;
-        float3 pc = hp - 0.5;
-        if (dot(pc, pc) > 0.40) continue;   // rounded clump silhouette
-        float4 tx = atlas.SampleLevel(g_pointWrap, float3(float2(u, v) / (2.0 * sz) + 0.5, float(layer)), lod);
-        if (tx.a < 0.5) continue;
-        best = t;
-        rgb = tx.rgb * (0.78 + 0.44 * h.z) * lerp(float3(1, 1, 1), float3(1.12, 1.05, 0.7), h2.x * 0.35);
-        cardN = dn > 0.0 ? -n : n;
-        found = true;
+    for (int cc = 0; cc < 2; cc++) {
+        float3 cell = cell0;
+        float tMinCell = 0.0;
+        if (cc == 1) {
+            // the cell the ray leaves cell0 through
+            float3 o0 = wp - cell0;
+            float3 lim = select(rd > 0.0, 1.0 - o0, -o0);
+            float3 tt = lim / (rd + select(rd >= 0.0, 1e-5, -1e-5));
+            float tx = min(tt.x, min(tt.y, tt.z));
+            float3 stepv = (tt.x <= tt.y && tt.x <= tt.z) ? float3(sign(rd.x), 0, 0) : ((tt.y <= tt.z) ? float3(0, sign(rd.y), 0) : float3(0, 0, sign(rd.z)));
+            cell = cell0 + stepv;
+            tMinCell = max(tx - 0.2, 0.0);
+        }
+        float3 o = wp - cell;
+        float2 wind = LWind(cell + 0.5, time * 1.3);
+        [loop]
+        for (int k = 0; k < 14; k++) {
+            float3 h = LHash33(cell * 1.37 + float(k) * 7.13 + 0.5);
+            float3 h2 = LHash33(cell.zxy * 0.73 + float(k) * 3.31 + 11.0);
+            float3 c = 0.05 + 0.90 * h;
+            c.xz += wind * (0.02 + 0.025 * h2.z) * (0.3 + c.y);
+            float3 n = normalize(h2 * 2.0 - 1.0 + 1e-3);
+            float dn = dot(rd, n);
+            if (abs(dn) < 0.1) continue;
+            float t = dot(c - o, n) / dn;
+            if (t < tMinCell || t >= best) continue;
+            float3 hp = o + rd * t;
+            float3 d = hp - c;
+            float3 T, B;
+            LBasis(n, T, B);
+            float a = h.y * 6.2831853;
+            float ca = cos(a), sa = sin(a);
+            float u = dot(d, T) * ca - dot(d, B) * sa;
+            float v = dot(d, T) * sa + dot(d, B) * ca;
+            float sz = 0.32 + 0.14 * h.z;
+            if (abs(u) > sz || abs(v) > sz) continue;
+            float3 wpHit = cell + hp;                       // overhang is allowed up to 0.2 outside the face's own block
+            float3 q = wpHit - cell0;
+            if (any(q < -0.2) || any(q > 1.2)) continue;
+            float4 tx = atlas.SampleLevel(g_pointWrap, float3(float2(u, v) / (2.0 * sz) + 0.5, float(layer)), lod);
+            if (tx.a < 0.5) continue;
+            best = t;
+            rgb = tx.rgb * (0.78 + 0.44 * h.z) * lerp(float3(1, 1, 1), float3(1.12, 1.05, 0.7), h2.x * 0.35);
+            cardN = dn > 0.0 ? -n : n;
+            found = true;
+        }
+        if (found) break;
     }
     return found;
 }
@@ -340,8 +355,9 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     LLight key = LKeyLight(frame);
     float frameIdx = frame.prevCamDelta.w;
     // Stable per-pixel base pattern (interleaved gradient noise) shifted per frame by golden-ratio sequences: converges quickly
-    float noise = frac(LIGN(i.position.xy, 0.0) + frameIdx * 0.61803398875);
-    float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + frameIdx * 0.75487766625);
+    float seqT = clump ? 0.0 : frameIdx;
+    float noise = frac(LIGN(i.position.xy, 0.0) + seqT * 0.61803398875);
+    float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + seqT * 0.75487766625);
     float t = frame.fog.z;
 
     // ---- Material parameters (per block-texture class) ----
@@ -419,6 +435,29 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     }
 #endif
 
+    // ---- Rain on everything exposed: darker wet surfaces, droplet splash rings on upward faces, runnels on slick vertical faces ----
+    float exposed = smoothstep(0.86, 0.97, i.light.x);
+    float rainNow = LRainLevel(frame) * exposed;
+    float splash = 0.0, dripMask = 0.0;
+    if (rainNow > 0.02 && lod == 0 && mat != MAT_EMISSIVE && mat != MAT_PLANT) {
+        albedo *= lerp(1.0, (mat == MAT_LEAVES) ? 0.86 : 0.78, rainNow);
+        if (N.y > 0.7) {
+            float2 rr2 = LRainRipple(i.worldPos.xz * 1.5 + 3.7, t);
+            splash = saturate(length(rr2) * 2.4) * rainNow;
+        }
+#if RAIN_DRIPS
+        if (abs(N.y) < 0.5 && (mat == MAT_METAL || mat == MAT_POLISHED || mat == MAT_ICE || mat == MAT_OBSIDIAN)) {
+            float4 dr = LRainDrips(i.worldPos, N, t);
+            dripMask = dr.w * rainNow;
+            Nb = normalize(Nb + dr.xyz * 0.9 * dripMask);
+            albedo *= lerp(1.0, 0.7, dripMask);
+            rough = lerp(rough, 0.04, dripMask);
+            envW = max(envW, dripMask * 0.9);
+            specW = max(specW, dripMask);
+        }
+#endif
+    }
+
     // Dynamic held lights
     float2 light = i.light;
     int dynCount = min(frame.dynLightInfo.x, 8);
@@ -443,6 +482,8 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     bool rtOn = (lod == 0) && LRTReady(frame);
     float3 P = i.relPos + N * 0.03;
     float fadeRT = 1.0 - smoothstep(46.0, 70.0, i.dist);
+    // With ray tracing the shadow rays decide where sun reaches (windows, doors, cave mouths); the vanilla sky light only gates what is out of range
+    if (rtOn) keyVis = lerp(keyVis, 1.0, fadeRT);
 #if RT_SHADOWS
     if (rtOn && ndlGeo > 0.0 && keyVis > 0.01 && dot(key.color, 1.0) > 0.001) {
         float3 lit = 0.0;
@@ -455,15 +496,15 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
         }
         lit /= float(kShadowRays);
         vis = lerp(float3(0.88, 0.88, 0.88), lit, fadeRT);
+        vis = lerp(float3(0.06, 0.06, 0.06), float3(1, 1, 1), vis);   // umbra keeps a little scattered sun
     }
 #endif
 #if RT_GI
     if (rtOn) {
         float2 xi = frac(float2(noise2 + 0.21, noise + 0.77));
         float3 dir = LCosineDir(N, xi);
-        LRTHit hit = LTraceClosest(frame, P, dir, 2.8, g_root.blockTextures);
-        float occ = hit.hit ? saturate(hit.t / 2.8) : 1.0;
-        rtAO = lerp(1.0, lerp(0.30, 1.0, occ), fadeRT);
+        float occ = LOcclusionRay(frame, P, dir, 2.8, g_root.blockTextures);
+        rtAO = lerp(1.0, 1.0 - 0.62 * occ, fadeRT);
     }
 #endif
 
@@ -528,6 +569,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 #endif
 
     float3 lit = diffuse + spec;
+    lit += splash * LAmbient(float3(0, 1, 0), frame, key) * 0.55;
 
     float fogV = LVanillaFog(i.dist, frame);
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5) {
