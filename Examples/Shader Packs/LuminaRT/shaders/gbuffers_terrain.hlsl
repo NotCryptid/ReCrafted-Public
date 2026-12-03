@@ -2,6 +2,12 @@
 #include "pack_config.hlsli"
 #include "common.hlsli"
 #include "lib/lumina.hlsli"
+#include "shaderpack_guides.hlsli"   // API 3: Ray Reconstruction guide targets (RC_DLSS_RR)
+
+struct TerrainOut {
+    float4 color : SV_Target0;
+    RC_GUIDE_TARGETS
+};
 
 struct VSOut {
     float4 position : SV_Position;
@@ -23,8 +29,131 @@ float3 SRGBToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
 int SignExtend5(uint v) { return (v & 16) != 0 ? int(v | 0xFFFFFFE0u) : int(v & 31u); }
 int SignExtend7(uint v) { return (v & 64) != 0 ? int(v | 0xFFFFFF80u) : int(v & 127u); }
 
+// ---- Mesh expansion (shaderpack.json capabilities.meshExpansion) -------------------------------------------------------------------
+// The engine draws the opaque "up" bucket 10 times and the cutout bucket 4 times; SV_InstanceID 0 is the block's own face, instances 1...
+// are free to grow extra geometry from the same quad. Here: grass-top quads grow tapered, leaning, swaying blade cards that stand 0.4-0.9
+// of a block above the block, the vanilla grass / fern cross quads (hidden at instance 0) are replaced by taller blade cards, and leaf
+// quads grow small leaf cards that spill 0.1-0.5 block out of the cube. Instances that do not apply (other materials, far away, thinned
+// by distance) collapse to a point outside the clip volume. Each card traces one sun-shadow ray from its own position in the vertex
+// shader, so blades and leaf cards sit in the same terrain shadows as the ground, with dappled light under leaves.
+#ifndef GRASS_BLADES
+#define GRASS_BLADES 1
+#endif
+#ifndef LEAF_SPILL
+#define LEAF_SPILL 1
+#endif
+static const uint FLAG_BLADE = 32u, FLAG_LEAFCARD = 64u, FLAG_NOTEX = 128u;
+static const float kBladeCards = 9.0, kLeafCards = 3.0, kTuftCards = 3.0;
+
+float CardSunVis(ConstantBuffer<FrameConstants> frame, float3 relPoint, float3 seed3, float dq) {
+    if (!LRTReady(frame) || dq > 52.0) return 1.0;
+    LLight key = LKeyLight(frame);
+    if (dot(key.color, 1.0) < 0.001) return 1.0;
+    float3 dir = LConeDir(key.dir, key.radius * 1.4, frac(seed3.xy * 7.13 + seed3.z * 3.7));   // fixed per card: stable, no flicker
+    float3 tr = LShadowTransmit(frame, relPoint, dir, 96.0, g_root.blockTextures);
+    return lerp(0.06, 1.0, LLuma(tr));
+}
+
+VSOut ExpansionVS(uint inst, SectionRecord r, ConstantBuffer<FrameConstants> frame, uint4 qa, uint4 qb, float3 base, float pw, float ph,
+                  uint face, uint texture, float3 tintSRGB, uint2 c) {
+    VSOut o = (VSOut)0;
+    o.position = float4(2.0, 2.0, 2.0, 1.0);
+    if (r.scale != 0) return o;
+    uint cls = LMaterial(frame, texture);
+    bool isCross = face >= 6 && face < 10;
+    bool blade = GRASS_BLADES && cls == MAT_GRASS && face == 1;
+    bool tuft = GRASS_BLADES && isCross && (cls == MAT_TUFT || cls == MAT_TALLGRASS);
+    bool leaf = LEAF_SPILL && cls == MAT_LEAVES && face < 6;
+    if (!blade && !tuft && !leaf) return o;
+
+    float3 subOff = float3(float(SignExtend5((qa.w >> 10) & 31)), float(SignExtend5((qa.w >> 15) & 31)), float(SignExtend5((qa.w >> 20) & 31))) / 32.0;
+    float3 N0 = face < 6 ? float3(kNormal[face]) : float3(0, 1, 0);
+    float3 au = face < 6 ? float3(kAxisU[face]) : float3(1, 0, 0);
+    float3 av = face < 6 ? float3(kAxisV[face]) : float3(0, 0, 1);
+    float3 fc = face < 6 ? base + subOff + au * (pw * 0.5) + av * (ph * 0.5) : base + subOff + float3(pw * 0.5, 0.0, pw * 0.5);
+    float3 blockOrigin = float3(r.origin - frame.cameraBlock.xyz) - frame.cameraFrac.xyz;
+    float3 wOrigin = float3(r.origin & 1023);
+    float dq = length(blockOrigin + fc);
+    uint j = inst - 1;
+    float3 cellW = wOrigin + floor(face < 6 ? fc - N0 * 0.5 : fc + float3(0, 0.5, 0));
+    float tt = frame.fog.z;
+    float3 fv = N0 * 3.1 + float(face) * 0.37;
+    float3 h = LHash33(cellW * 1.31 + float(j) * 5.77 + fv + 0.5);
+    float3 h2 = LHash33(cellW.zxy * 0.77 + float(j) * 2.31 + fv.yzx + 17.0);
+    float3 h3 = LHash33(cellW.yzx * 1.93 + float(j) * 4.19 + fv.zxy + 29.0);
+    float3 pos, cardN;
+    float3 sunPoint;
+    uint kind;
+    if (blade || tuft) {
+        // distance thinning: every card has its own threshold and shrinks away as the keep fraction drops below it (no visible rings)
+        float count = blade ? kBladeCards : kTuftCards;
+        float keepF = 1.0 - smoothstep(blade ? 8.0 : 14.0, blade ? 34.0 : 44.0, dq);
+        float vis = saturate((keepF - (float(j) + h3.z) / count) * 5.0);
+        if (vis <= 0.0) return o;
+        float hLo = 0.40, hHi = 0.90, cw = 0.36 + 0.22 * h.z;
+        if (tuft) { hLo = cls == MAT_TALLGRASS ? 0.85 : 0.45; hHi = cls == MAT_TALLGRASS ? 1.5 : 1.0; cw = 0.46 + 0.26 * h.z; }
+        float H = lerp(hLo, hHi, h2.x * 0.6 + h2.x * h2.x * 0.4) * (1.0 - smoothstep(26.0, 44.0, dq)) * vis;
+        if (H < 0.06) return o;
+        float3 pB = blade ? base + subOff + au * (h.x * pw) + av * (h.y * ph)
+                          : base + subOff + float3(0.1 + 0.8 * h.x, 0.0, 0.1 + 0.8 * h.y);
+        float ang = h2.y * 3.14159265;
+        float3 right = float3(cos(ang), 0.0, sin(ang));
+        float la = h2.z * 6.2831853;
+        float2 lean = float2(cos(la), sin(la)) * (0.07 + 0.2 * h.z) * H;
+        float2 wnd = LWind(wOrigin + pB, tt) * (0.20 * H);
+        cardN = float3(-right.z, 0.0, right.x);
+        bool back = dot(cardN, blockOrigin + pB + float3(0, 0.5 * H, 0)) > 0.0;
+        uint2 cc = uint2(back ? 1 - c.x : c.x, c.y);
+        float vy = float(cc.y);
+        pos = pB + right * ((float(cc.x) - 0.5) * cw) + float3(0, vy * H - 0.03 * (1.0 - vy), 0) + float3(lean.x + wnd.x, 0.0, lean.y + wnd.y) * (vy * vy);
+        sunPoint = blockOrigin + pB + float3(0, 0.5 * H, 0);
+        c = cc;
+        kind = FLAG_BLADE | (tuft ? FLAG_NOTEX : 0u);
+    } else {
+        float visL = saturate(((1.0 - smoothstep(30.0, 46.0, dq)) - (float(j) + h3.z) / kLeafCards) * 4.0);
+        if (visL <= 0.0) return o;
+        float3 ctr = fc + au * ((h.x - 0.5) * (pw + 0.5)) + av * ((h.y - 0.5) * (ph + 0.5)) + N0 * (0.06 + 0.28 * h.z);
+        float3 rn = normalize(h2 * 2.0 - 1.0 + 1e-3);
+        cardN = normalize(lerp(rn, N0, 0.2));
+        float3 T, B;
+        LBasis(cardN, T, B);
+        float a = h3.x * 6.2831853;
+        float ca = cos(a), sa = sin(a);
+        float3 T2 = T * ca + B * sa, B2 = B * ca - T * sa;
+        float hs = (0.27 + 0.13 * h3.y) * visL;
+        float2 wv = LWind(wOrigin + ctr, tt * 1.4) * 0.05;
+        ctr.xz += wv;
+        bool back = dot(cardN, blockOrigin + ctr) > 0.0;
+        uint2 cc = uint2(back ? 1 - c.x : c.x, c.y);
+        pos = ctr + T2 * ((float(cc.x) - 0.5) * 2.0 * hs) + B2 * ((float(cc.y) - 0.5) * 2.0 * hs);
+        sunPoint = blockOrigin + ctr + N0 * 0.04;
+        c = cc;
+        kind = FLAG_LEAFCARD;
+    }
+
+    float sky = 0.0, blk = 0.0;
+    [unroll]
+    for (uint q = 0; q < 4; q++) {
+        uint cv = ((q < 2 ? qb.y : qb.z) >> ((q & 1) * 12)) & 0xFFF;
+        sky += float((cv >> 2) & 31) / 30.0;
+        blk += float((cv >> 7) & 31) / 30.0;
+    }
+    float3 rel = blockOrigin + pos;
+    o.position = mul(frame.viewProj, float4(rel, 1.0));
+    o.uvw = float3(float(c.x), float(c.y), float(texture));
+    o.shade = CardSunVis(frame, sunPoint, h, dq);      // cards carry their sun visibility here (the pixel shader does not trace for them)
+    o.light = float2(sky, blk) * 0.25;
+    o.dist = length(rel);
+    o.tint = SRGBToLinear(tintSRGB);
+    o.relPos = rel;
+    o.normal = cardN;
+    o.worldPos = wOrigin + pos;
+    o.flags = kind | (uint(frac(h.z * 97.13 + h2.y * 31.7) * 65535.0) << 8);
+    return o;
+}
+
 [RootSignature(RC_ROOTSIG)]
-VSOut TerrainVS(uint vid : SV_VertexID) {
+VSOut TerrainVS(uint vid : SV_VertexID, uint inst : SV_InstanceID) {
     StructuredBuffer<SectionRecord> records = ResourceDescriptorHeap[g_root.records];
     ByteAddressBuffer geometry = ResourceDescriptorHeap[g_root.geometry];
     ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_root.frameConstants];
@@ -53,6 +182,7 @@ VSOut TerrainVS(uint vid : SV_VertexID) {
 
     uint corner = ((vid & 3) + flipDiag) & 3;
     uint2 c = uint2(corner == 1 || corner == 2 ? 1 : 0, corner >= 2 ? 1 : 0);
+    if (inst > 0) return ExpansionVS(inst, r, frame, qa, qb, base, pw, ph, face, texture, tintSRGB, c);
 
     float3 local;
     float2 f;
@@ -136,9 +266,11 @@ VSOut TerrainVS(uint vid : SV_VertexID) {
     float3 wpos = float3(r.origin & 1023) + local * lodScale;
 
     // Wind: plants bend from their roots, leaves flutter (offset is a pure function of world position so cube faces never split)
+    bool hideQuad = false;
     if (r.scale == 0) {
         uint cls = LMaterial(frame, texture);
         float tt = frame.fog.z;
+        if (GRASS_BLADES && (cls == MAT_TUFT || cls == MAT_TALLGRASS)) hideQuad = true;   // the pack's blade cards replace these sprites
         if (cls == MAT_PLANT) {
             float hs = (face >= 6 && face < 10) || (face >= 2 && face < 6) ? float(c.y) : 0.0;
             float2 wv = LWind(wpos, tt) * (0.075 * hs * hs);
@@ -154,6 +286,7 @@ VSOut TerrainVS(uint vid : SV_VertexID) {
     VSOut o;
     o.position = mul(frame.viewProj, float4(rel, 1.0));
     o.position.z *= 1.0 - 0.0012 * float(r.level);
+    if (hideQuad) o.position = float4(2.0, 2.0, 2.0, 1.0);
     o.uvw = float3(uv, float(texture));
     o.shade = shade;
     o.light = float2(sky, blk);
@@ -265,6 +398,37 @@ float3 GrassBlades(float2 wxz, float3 baseAlb, float t, float3 N, out float3 bla
     return col;
 }
 
+/// One card of the lawn: three tapered, bowed blades side by side (uv.y runs root to tip). Returns false outside the blades.
+bool BladeCard(float2 uv, uint seed, float3 tint, uint layer, bool useTex, out float3 rgb) {
+    rgb = 0.0;
+    Texture2DArray<float4> atlas = ResourceDescriptorHeap[g_root.blockTextures];
+    float sd = float(seed);
+    float bestV = 2.0;
+    float3 col = 0.0;
+    [unroll]
+    for (int b = 0; b < 3; b++) {
+        float hb = LHash21(float2(sd * 0.0137 + float(b) * 3.1, sd * 0.0071 + 5.0));
+        float hc = LHash21(float2(sd * 0.0213 + 7.0, float(b) * 5.3 + sd * 0.0019));
+        float x0 = 0.18 + 0.32 * float(b) + (hb - 0.5) * 0.14;
+        float hgt = 0.62 + 0.38 * frac(hb * 7.13);
+        float v = uv.y / hgt;
+        if (v >= 1.0) continue;
+        float cx = x0 + (hc - 0.5) * 0.55 * v * v;                 // bowed blade
+        float hw = 0.082 * (1.0 - v) + 0.006;                         // tapers to a point
+        float dx = abs(uv.x - cx);
+        if (dx < hw && v < bestV) {
+            bestV = v;
+            float2 tuv = float2(frac(hb * 13.7 + 0.31), frac(hc * 9.3 + 0.17));
+            float3 tex = useTex ? atlas.SampleLevel(g_pointWrap, float3(tuv, float(layer)), 0).rgb : float3(0.62, 0.66, 0.5);
+            float vein = 1.0 - 0.14 * (1.0 - smoothstep(0.0, 0.3, dx / hw));
+            col = tex * tint * lerp(0.30, 1.05, smoothstep(0.0, 1.0, v)) * (0.82 + 0.34 * hc) * vein * float3(0.92, 1.0, 0.80);
+        }
+    }
+    if (bestV > 1.5) return false;
+    rgb = col;
+    return true;
+}
+
 /// Fluffy leaves: replaces the cube's cutout face by a clump of small, randomly oriented, textured leaf cards.
 /// The pixel's view ray is intersected analytically with the cards of its own cell and of the cell it runs into (so neighbouring leaf
 /// blocks share cards across their common face and a canopy reads as one connected mass); cards hash from absolute cell
@@ -275,6 +439,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
     Texture2DArray<float4> atlas = ResourceDescriptorHeap[g_root.blockTextures];
     float3 cell0 = floor(wp - N * 0.5);
     float lod = clamp(log2(max(dist, 1.0) * 0.18), 0.0, 3.0);
+    int nCards = dist < 26.0 ? 14 : (dist < 44.0 ? 10 : 7);   // fewer cards per cell far away: same coverage statistics, less work
     float best = 1e9;
     bool found = false;
     [loop]
@@ -294,7 +459,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
         float3 o = wp - cell;
         float2 wind = LWind(cell + 0.5, time * 1.3);
         [loop]
-        for (int k = 0; k < 14; k++) {
+        for (int k = 0; k < nCards; k++) {
             float3 h = LHash33(cell * 1.37 + float(k) * 7.13 + 0.5);
             float3 h2 = LHash33(cell.zxy * 0.73 + float(k) * 3.31 + 11.0);
             float3 c = 0.05 + 0.90 * h;
@@ -312,7 +477,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
             float ca = cos(a), sa = sin(a);
             float u = dot(d, T) * ca - dot(d, B) * sa;
             float v = dot(d, T) * sa + dot(d, B) * ca;
-            float sz = 0.32 + 0.14 * h.z;
+            float sz = (0.32 + 0.14 * h.z) * (nCards == 14 ? 1.0 : (nCards == 10 ? 1.12 : 1.3));
             if (abs(u) > sz || abs(v) > sz) continue;
             float3 wpHit = cell + hp;                       // overhang is allowed up to 0.2 outside the face's own block
             float3 q = wpHit - cell0;
@@ -329,8 +494,37 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
     return found;
 }
 
-[RootSignature(RC_ROOTSIG)]
-float4 TerrainPS(VSOut i) : SV_Target0 {
+/// Rain on plain glass (a cutout block: its clear texels are normally discarded). Beads that have gathered on the pane, and the thin trails
+/// they leave, keep their pixels instead: beads as dark refractive lenses that reflect the sky, trails as a stipple the temporal accumulation
+/// turns into a faint film. Returns alpha < 0 where the texel stays clear.
+float4 GlassDripPixel(VSOut i, ConstantBuffer<FrameConstants> frame) {
+    float3 N = normalize(i.normal);
+    if (abs(N.y) > 0.5) return float4(0, 0, 0, -1);
+    float rn = LWetness(frame) * LRainExposure(frame, i.worldPos, N, i.light.x);
+    if (rn < 0.02) return float4(0, 0, 0, -1);
+    float bead;
+    float wk = saturate(rn * 1.6);
+    float4 dr = LRainDrips(i.worldPos, N, frame.fog.z, saturate(rn * 1.4), bead);
+    float beadM = bead * wk;
+    float trailM = max(dr.w * wk - beadM, 0.0);
+    float keep = max(beadM * 0.97, trailM * 0.6);
+    if (keep < 0.02) return float4(0, 0, 0, -1);
+    float noise = frac(LIGN(i.position.xy, 0.0) + frame.prevCamDelta.w * 0.61803398875);
+    if (noise > keep) return float4(0, 0, 0, -1);
+    float3 V = -normalize(i.relPos);
+    LLight key = LKeyLight(frame);
+    float3 Nd = normalize(N + dr.xyz * 1.1 * beadM);
+    float3 R = reflect(-V, Nd);
+    float3 env = LSky(float3(R.x, max(R.y, 0.05), R.z), frame, 4, 2);
+    float3 ground = LAmbient(float3(0, 1, 0), frame, key) * float3(0.10, 0.16, 0.07);
+    float3 col = lerp(ground, env, smoothstep(-0.25, 0.3, R.y)) * lerp(0.6, 1.15, beadM);   // a bead flips and darkens what is behind it
+    col += env * pow(saturate(dot(Nd, float3(0, 0.6, 0.8))), 8.0) * 0.5 * beadM;             // bright sky glint on the rim
+    float fogV = LVanillaFog(i.dist, frame);
+    if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5) col = LApplyFog(col, i.dist, normalize(i.relPos), frame, fogV);
+    return float4(col / L_SCENE_K, L_SCENE_A);
+}
+
+float4 TerrainShade(VSOut i, inout RCGuides guides) {
     ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_root.frameConstants];
     uint lod = (i.flags >> 1) & 15;
     if (lod != 0) {
@@ -339,13 +533,35 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     }
     uint layer = uint(i.uvw.z + 0.5);
     uint mat = (lod == 0) ? LMaterial(frame, layer) : MAT_STANDARD;
-    bool clump = (mat == MAT_LEAVES) && i.dist < 48.0 && LEAF_CLUMPS;
-    float4 c = SampleBlock(i);
+    bool bladeCard = (i.flags & FLAG_BLADE) != 0u;
+    bool leafCard = (i.flags & FLAG_LEAFCARD) != 0u;
+    bool card = bladeCard || leafCard;
+    if (bladeCard) mat = MAT_GRASS;
+    bool clump = (mat == MAT_LEAVES) && i.dist < 64.0 && LEAF_CLUMPS && !card;
+    // Far canopy: individual cubes must not show. Per-block tint, vertex AO and shadows fade into smooth canopy-level values with distance.
+    float farLeaf = (mat == MAT_LEAVES && !card) ? smoothstep(16.0, 56.0, i.dist) : 0.0;
+    float4 c;
+    if (bladeCard) {
+        float3 brgb;
+        if (!BladeCard(i.uvw.xy, i.flags >> 8, i.tint, layer, (i.flags & FLAG_NOTEX) == 0u, brgb)) discard;
+        c = float4(brgb, 1.0);
+    } else {
+        c = SampleBlock(i);
+    }
+#if RAIN_DRIPS
+    if (!clump && c.a < 0.5 && mat == MAT_GLASS && lod == 0) {
+        float4 gd = GlassDripPixel(i, frame);
+        if (gd.a < 0.0) discard;
+        return gd;
+    }
+#endif
     if (!clump && c.a < 0.5) discard;
     float3 albedo = max(c.rgb, 0.0);
 
     float3 N = normalize(i.normal);
     float3 V = -normalize(i.relPos);
+    if (card && dot(N, V) < 0.0) N = -N;                                   // cards are double-sided: light the side that faces the viewer
+    if (bladeCard) N = normalize(N * 0.4 + float3(0, 1, 0) * 0.6);          // lawn blades shade like the ground they stand on (soft, matte)
     uint dim = LDimension(frame);
     float3 cardN = N;
     if (clump) {
@@ -366,6 +582,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 
     // ---- Material parameters (per block-texture class) ----
     float rough = 1.0, specW = 0.0, envW = 0.0, metal = 0.0, F0 = 0.04, bump = 0.9, foliage = 0.0, emissive = 0.0;
+    float3 emisTint = 1.0;
     switch (mat) {
         case MAT_GRASS:    bump = 0.0; foliage = 0.55; break;
         case MAT_LEAVES:   bump = 0.5; foliage = 1.0; break;
@@ -378,7 +595,20 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
         case MAT_CLOTH:    bump = 0.45; break;
         case MAT_WOOD:     bump = 1.15; break;
         case MAT_GRANULAR: bump = 1.5; break;
-        case MAT_EMISSIVE: bump = 0.3; emissive = 2.6; break;
+        case MAT_EMISSIVE: {
+            bump = 0.3;
+            emissive = (dim == 1u && NETHER_ATMOSPHERE) ? 4.2 : 2.6;
+#if NETHER_ATMOSPHERE
+            // lava / magma: the bright cells of the texture glow hard, the dark crust between them barely, and the whole surface slowly breathes
+            if (dim == 1u && albedo.r > 1.8 * albedo.b && albedo.g < 0.85 * albedo.r) {
+                float lv = smoothstep(0.05, 0.45, LLuma(albedo));
+                float breathe = 0.5 + 0.5 * sin(frame.fog.z * 0.9 + dot(floor(i.worldPos.xz * 0.5), float2(1.7, 2.9)));
+                emissive *= lerp(0.18, 1.55, lv) * (0.88 + 0.24 * breathe);
+                emisTint = float3(1.0, lerp(1.0, 2.3, lv), lerp(1.0, 3.0, lv * lv));   // the hottest cells run orange-yellow instead of flat red
+            }
+#endif
+            break;
+        }
         default: break;
     }
 
@@ -386,13 +616,17 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     float3 Nb = N;
     float cavity = 0.0;
     float tip = 0.0;
-    if (clump) bump = 0.0;
+    if (clump || card) bump = 0.0;
     if (lod == 0 && bump > 0.0) {
         bump *= 1.0 - smoothstep(8.0, 30.0, i.dist);
         Nb = ReliefNormal(N, i.uvw.xy, layer, bump, cavity);
         albedo *= 1.0 + (cavity - 0.4) * 0.10 * saturate(bump);
     }
-    if (mat == MAT_GRASS && lod == 0 && N.y > 0.5) {
+    if (mat == MAT_GRASS && lod == 0 && N.y > 0.5 && !bladeCard) {
+#if GRASS_BLADES
+        // The blades are real geometry now (meshExpansion): the top face is just the ground between them, a little darker in the blades' shade.
+        albedo *= 0.8;
+#else
         float fade = 1.0 - smoothstep(8.0, 26.0, i.dist);
         if (fade > 0.001) {
             float3 bn;
@@ -400,15 +634,17 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
             albedo = lerp(albedo, bladeCol, fade);
             Nb = normalize(lerp(N, bn, fade));
         }
+#endif
     }
     if (mat == MAT_LEAVES && lod == 0) {
         // Per-block tint variation and (for the cutout fallback) a rounded normal so every block reads as a puffy bundle of leaves
         float3 cell = floor(i.worldPos - N * 0.5);
         float h1 = LHash21(cell.xz * 1.7 + cell.y * 13.1);
         float h2 = LHash21(cell.zx * 2.3 + cell.y * 5.7 + 3.0);
-        albedo *= lerp(0.74, 1.2, h1) * lerp(float3(1, 1, 1), float3(1.14, 1.07, 0.66), h2 * 0.4);
+        albedo *= lerp(1.0, lerp(0.74, 1.2, h1), 1.0 - 0.92 * farLeaf) * lerp(float3(1, 1, 1), float3(1.14, 1.07, 0.66), h2 * 0.4 * (1.0 - 0.9 * farLeaf));
         float3 loc = frac(i.worldPos) - 0.5;
-        Nb = clump ? cardN : normalize(lerp(Nb, normalize(loc + N * 0.15), 0.6));
+        Nb = (clump || leafCard) ? cardN : normalize(lerp(Nb, normalize(loc + N * 0.15), 0.6));
+        if (!clump && !leafCard) Nb = normalize(lerp(Nb, normalize(N + float3(0, 1.2, 0)), farLeaf * 0.7));
     }
     if (foliage > 0.0 && mat != MAT_GRASS) {
         // roots darker than tips on cross plants (v runs bottom -> top on these quads); leaves get a faint inner shadow
@@ -440,22 +676,27 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 #endif
 
     // ---- Rain on everything exposed: darker wet surfaces, droplet splash rings on upward faces, runnels on slick vertical faces ----
-    float exposed = smoothstep(0.86, 0.97, i.light.x);
+    float exposed = LRainExposure(frame, i.worldPos, N, i.light.x);   // rain heightmap when the engine provides it, else the sky light
     float rainNow = LWetness(frame) * exposed;                  // wet look: lingers after the rain
     float rainActive = LRainLevel(frame) * exposed;             // splashes only while it actually rains
     float splash = 0.0, dripMask = 0.0;
     if (rainNow > 0.02 && lod == 0 && mat != MAT_EMISSIVE && mat != MAT_PLANT) {
         albedo *= lerp(1.0, (mat == MAT_LEAVES) ? 0.86 : 0.78, rainNow);
+#if !RAIN_STREAKS
         if (N.y > 0.7) {
             float2 rr2 = LRainRipple(i.worldPos.xz * 1.5 + 3.7, t);
             splash = saturate(length(rr2) * 2.4) * rainActive;
         }
+#endif
 #if RAIN_DRIPS
         if (abs(N.y) < 0.5 && (mat == MAT_METAL || mat == MAT_POLISHED || mat == MAT_ICE || mat == MAT_OBSIDIAN)) {
-            float4 dr = LRainDrips(i.worldPos, N, t);
-            dripMask = dr.w * rainNow;
-            Nb = normalize(Nb + dr.xyz * 0.9 * dripMask);
-            albedo *= lerp(1.0, 0.7, dripMask);
+            float bead;
+            float wk = saturate(rainNow * 1.6);
+            float4 dr = LRainDrips(i.worldPos, N, t, saturate(rainNow * 1.4), bead);
+            dripMask = dr.w * wk;
+            float beadM = bead * wk;
+            Nb = normalize(Nb + dr.xyz * 1.1 * beadM);
+            albedo *= lerp(1.0, 0.55, beadM) * lerp(1.0, 0.86, max(dripMask - beadM, 0.0));
             rough = lerp(rough, 0.04, dripMask);
             envW = max(envW, dripMask * 0.9);
             specW = max(specW, dripMask);
@@ -473,16 +714,17 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     }
 
     float skyL = light.x;
-    float skyVis = skyL * skyL;
+    float skyVis = (dim == 1u && NETHER_ATMOSPHERE) ? 1.0 : skyL * skyL;   // the Nether has no sky light: its haze-coloured ambient is uniform
     float keyVis = smoothstep(0.12, 0.72, skyL);
     float ndl = clump ? abs(dot(Nb, key.dir)) * 0.85 + 0.15 : dot(Nb, key.dir);
     float ndlGeo = dot(N, key.dir);
 
-    float ao = saturate(i.shade / max(FaceShadeOf(N), 0.2));
+    float ao = card ? 1.0 : saturate(i.shade / max(FaceShadeOf(N), 0.2));
     ao = lerp(ao, 1.0, 0.15);
+    ao = lerp(ao, 0.85, farLeaf);
 
     // ---- Shadows and contact AO via inline ray tracing ----
-    float3 vis = 1.0;
+    float3 vis = card ? float3(i.shade, i.shade, i.shade) : float3(1, 1, 1);
     float rtAO = 1.0;
     bool rtOn = (lod == 0) && LRTReady(frame);
 #if DBG2
@@ -493,13 +735,13 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     // With ray tracing the shadow rays decide where sun reaches (windows, doors, cave mouths); the vanilla sky light only gates what is out of range
     if (rtOn) keyVis = lerp(keyVis, 1.0, fadeRT);
 #if RT_SHADOWS
-    if (rtOn && ndlGeo > 0.0 && keyVis > 0.01 && dot(key.color, 1.0) > 0.001) {
+    if (rtOn && !card && ndlGeo > 0.0 && keyVis > 0.01 && dot(key.color, 1.0) > 0.001) {
         float3 lit = 0.0;
-        const int kShadowRays = 2;
-        [unroll]
+        const int kShadowRays = card ? 1 : 2;
+        [loop]
         for (int s = 0; s < kShadowRays; s++) {
             float2 xi = frac(float2(noise + 0.5 * float(s) + 0.37, noise2 * 1.618 + 0.5 * float(s)));
-            float3 dir = LConeDir(key.dir, key.radius * 1.4, xi);
+            float3 dir = LConeDir(key.dir, key.radius * 1.4 * (1.0 + 7.0 * farLeaf), xi);
             lit += LShadowTransmit(frame, P, dir, 96.0, g_root.blockTextures);
         }
         lit /= float(kShadowRays);
@@ -508,11 +750,12 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
     }
 #endif
 #if RT_GI
-    if (rtOn) {
+    if (rtOn && !card) {
         float2 xi = frac(float2(noise2 + 0.21, noise + 0.77));
         float3 dir = LCosineDir(N, xi);
         float occ = LOcclusionRay(frame, P, dir, 2.8, g_root.blockTextures);
         rtAO = lerp(1.0, 1.0 - 0.62 * occ, fadeRT);
+        rtAO = lerp(rtAO, 0.82, farLeaf);
     }
 #endif
 
@@ -545,7 +788,7 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 
     float3 diffAlb = albedo * (1.0 - metal * 0.92);
     float3 diffuse = diffAlb * (direct + sky + blockLight + nightVision + transl);
-    diffuse += albedo * emissive * 1.6;
+    diffuse += albedo * emisTint * emissive * 1.6;
 
     // ---- Specular: only for genuinely shiny classes; rough materials get nothing ----
     float3 spec = 0.0;
@@ -568,7 +811,10 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 #if RT_REFLECTIONS
             if (rtOn && (metal > 0.5 || mat == MAT_OBSIDIAN) && R.y > -0.2) {
                 LRTHit rh = LTraceClosest(frame, P, R, 60.0, g_root.blockTextures);
-                if (rh.hit) rcol = lerp(env, LShadeHit(rh, frame, key, ambient), fadeRT);
+                if (rh.hit) {
+                    rcol = lerp(env, LShadeHit(rh, frame, key, ambient), fadeRT);
+                    guides.hitDistance = rh.t;
+                }
             }
 #endif
             spec += rcol * Fe * envW * lerp(0.08, 1.0, skyVis) * rtAO;
@@ -578,10 +824,32 @@ float4 TerrainPS(VSOut i) : SV_Target0 {
 
     float3 lit = diffuse + spec;
     lit += splash * LAmbient(float3(0, 1, 0), frame, key) * 0.55;
+#if RC_DLSS_RR
+    // Guide buffers for DLSS Ray Reconstruction (shaderpack_guides.hlsli): what the lighting above is multiplied by.
+    guides.diffuseAlbedo = diffAlb;
+    guides.normal = Nb;
+    if (specW > 0.0 || envW > 0.0) {
+        float gr = clamp(rough * (0.6 + 0.8 * float(PBR_ROUGHNESS)), 0.04, 0.95);
+        float3 gf0 = lerp(float3(F0, F0, F0), albedo, metal);
+        guides.specularAlbedo = RCEnvBRDFApprox(gf0, gr, saturate(dot(Nb, V))) * saturate(max(specW, envW));
+        guides.roughness = gr;
+    } else {
+        guides.roughness = 1.0;
+    }
+#endif
 
     float fogV = LVanillaFog(i.dist, frame);
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5) {
         lit = LApplyFog(lit, i.dist, normalize(i.relPos), frame, fogV);
     }
     return float4(lit / L_SCENE_K, L_SCENE_A);
+}
+
+[RootSignature(RC_ROOTSIG)]
+TerrainOut TerrainPS(VSOut i) {
+    RCGuides guides = RCDefaultGuides(normalize(i.normal));
+    TerrainOut o;
+    o.color = TerrainShade(i, guides);
+    RC_WRITE_GUIDES(o, guides);
+    return o;
 }

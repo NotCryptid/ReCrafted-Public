@@ -23,6 +23,8 @@
     "WATER_WAVE_HEIGHT": 0.35,
     "PBR_ROUGHNESS": 0.38,
     "LEAF_CLUMPS": true,
+    "GRASS_BLADES": true,
+    "LEAF_SPILL": true,
     "PUDDLES": true,
     "PUDDLE_INTENSITY": 1.0,
     "TORCH_COLOR_TEMP": "warm",
@@ -40,7 +42,17 @@
     "RAIN_DRIPS": true,
     "DUST_MOTES": true,
     "GOD_RAY_QUALITY": 2,
-    "SHARPNESS": 0.1
+    "SHARPNESS": 0.1,
+    "RAIN_STREAKS": true,
+    "RAIN_QUALITY": 2,
+    "LENS_DROPS": true,
+    "WATER_FLOW": true,
+    "WATER_CLARITY": 0.45,
+    "WATER_DEPTH_TINT": 1.0,
+    "NETHER_ATMOSPHERE": true,
+    "NETHER_EMBERS": true,
+    "DUST_DENSITY": 0.7,
+    "DUST_SIZE": 1.0
   },
   "presets": [
     {
@@ -383,6 +395,28 @@
           "tooltip": "Volumetric sunbeams with floating dust motes (needs hardware ray tracing)."
         },
         {
+          "id": "DUST_DENSITY",
+          "type": "slider",
+          "label": "Dust Density",
+          "default": 0.7,
+          "min": 0.1,
+          "max": 2.0,
+          "step": 0.1,
+          "format": "%.2f",
+          "tooltip": "How many fine dust specks glitter in sunbeams inside rooms and caves (default is a soft suggestion, not a snowstorm)."
+        },
+        {
+          "id": "DUST_SIZE",
+          "type": "slider",
+          "label": "Dust Size",
+          "default": 1.0,
+          "min": 0.5,
+          "max": 2.5,
+          "step": 0.1,
+          "format": "%.1f",
+          "tooltip": "Size of dust specks; 1.0 keeps them fine (about one pixel)."
+        },
+        {
           "id": "GOD_RAY_QUALITY",
           "type": "slider",
           "label": "Sun Shaft Quality",
@@ -391,6 +425,20 @@
           "max": 3,
           "step": 1,
           "format": "%d"
+        },
+        {
+          "id": "NETHER_ATMOSPHERE",
+          "type": "toggle",
+          "label": "Nether Atmosphere",
+          "default": true,
+          "tooltip": "Thick volumetric haze with biome colours, lava glow and heat shimmer in the Nether."
+        },
+        {
+          "id": "NETHER_EMBERS",
+          "type": "toggle",
+          "label": "Embers, Ash and Spores",
+          "default": true,
+          "tooltip": "Tiny drifting motes in the Nether."
         }
       ]
     },
@@ -429,6 +477,20 @@
           "label": "Fluffy Leaf Clumps",
           "default": true,
           "tooltip": "Replaces cube leaves with clumps of small leaf cards (nearby only)."
+        },
+        {
+          "id": "LEAF_SPILL",
+          "type": "toggle",
+          "label": "Leaves Spill Past Blocks",
+          "default": true,
+          "tooltip": "Extra leaf cards stick out of the leaf cubes so canopies get a soft, irregular silhouette. Uses the mesh expansion capability."
+        },
+        {
+          "id": "GRASS_BLADES",
+          "type": "toggle",
+          "label": "3D Grass Blades",
+          "default": true,
+          "tooltip": "Real blades that stand 0.4-1.5 blocks above the ground and replace the flat grass sprites. Uses the mesh expansion capability."
         },
         {
           "id": "PUDDLES",
@@ -503,6 +565,60 @@
           "label": "Rain Drips on Glass and Metal",
           "default": true,
           "tooltip": "Droplets that run down glass, ice, polished stone and metal while it rains."
+        },
+        {
+          "id": "RAIN_STREAKS",
+          "type": "toggle",
+          "label": "Layered Rain Streaks",
+          "default": true,
+          "tooltip": "Wind-slanted rain in depth layers with splashes where it lands; none under roofs or trees. Replaces the vanilla rain columns."
+        },
+        {
+          "id": "RAIN_QUALITY",
+          "type": "slider",
+          "label": "Rain Quality",
+          "default": 2,
+          "min": 1,
+          "max": 3,
+          "step": 1,
+          "format": "%d",
+          "tooltip": "1 = three layers, 2 = five, 3 = six layers plus splash droplets."
+        },
+        {
+          "id": "LENS_DROPS",
+          "type": "toggle",
+          "label": "Wet Camera Lens",
+          "default": true,
+          "tooltip": "Refractive droplets on the lens after leaving water or when looking up in heavy rain."
+        },
+        {
+          "id": "WATER_FLOW",
+          "type": "toggle",
+          "label": "Flowing Water",
+          "default": true,
+          "tooltip": "Ripples run along the current; falling water streaks down its face."
+        },
+        {
+          "id": "WATER_CLARITY",
+          "type": "slider",
+          "label": "Water Clarity",
+          "default": 0.45,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "format": "%.2f",
+          "tooltip": "Low = murky, solid water; high = clear water that shows the floor deeper."
+        },
+        {
+          "id": "WATER_DEPTH_TINT",
+          "type": "slider",
+          "label": "Water Depth Tint",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.6,
+          "step": 0.05,
+          "format": "%.2f",
+          "tooltip": "How strongly depth turns the water rich blue/teal (or the biome colour) and dark."
         }
       ]
     },

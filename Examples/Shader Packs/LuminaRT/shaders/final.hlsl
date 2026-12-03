@@ -4,6 +4,7 @@
 #include "shaderpack.hlsli"
 #include "lib/lumina.hlsli"
 #include "lib/tonemap.hlsli"
+#include "lib/weather.hlsli"
 
 float3 BloomTap(float2 uv, float2 off) {
     float3 s = SampleColortex(g_comp.inTex, uv + off).rgb;
@@ -16,7 +17,10 @@ float3 BloomTap(float2 uv, float2 off) {
 [RootSignature(RC_ROOTSIG)]
 float4 FinalPS(CompositeVSOut i) : SV_Target0 {
     ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_comp.frameIdx];
-    float2 uv = i.uv;
+    // Lens droplets and Nether heat shimmer refract the sample position (lib/weather.hlsli)
+    float lensMask = 0.0, lensShine = 0.0;
+    float2 uv = LLensUV(i.uv, frame, g_comp.outW / g_comp.outH, g_comp.time, lensMask, lensShine);
+    uv += LHeatShimmer(i.uv, g_comp.inTex, frame, g_comp.time, float2(g_comp.outW, g_comp.outH));
     float2 centered = uv - 0.5;
     float r2 = dot(centered, centered);
     uint dim = LDimension(frame);
@@ -27,6 +31,10 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
 #else
     float3 hdr = SampleColortex(g_comp.inTex, uv).rgb;
 #endif
+
+    // Layered rain streaks and splashes, then the lens drops' own shading
+    hdr = LRainOverlay(hdr, uv, SampleDepth(uv), frame, float2(g_comp.outW, g_comp.outH), g_comp.time);
+    hdr = LLensShade(hdr, lensMask, lensShine, frame);
 
     if (float(SHARPNESS) > 0.001) {
         // gentle unsharp mask clamped to the local neighbourhood range: no halos or ringing around edges
@@ -57,7 +65,7 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
         }
         near /= 12.0; far /= 12.0;
         float3 bloomTint = (dim == 2u) ? float3(1.0, 0.96, 0.9) : float3(1.0, 0.94, 0.88);
-        hdr += (near * 0.55 + far * 0.75) * float(BLOOM_STRENGTH) * 0.8 * bloomTint;
+        hdr += (near * 0.55 + far * 0.75) * float(BLOOM_STRENGTH) * 0.8 * bloomTint * ((dim == 1u && NETHER_ATMOSPHERE) ? 1.9 : 1.0);
     }
 #endif
 

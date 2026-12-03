@@ -73,7 +73,7 @@ float4 SkyPS(VSOut i) : SV_Target0 {
         return float4(sky / L_SCENE_K, L_SCENE_A);
     }
     if (dim == 1u) {
-        return float4(LSrgbToLinear(frame.fogRGB.rgb) / L_SCENE_K, L_SCENE_A);
+        return float4(LNetherSky(dir, frame) / L_SCENE_K, L_SCENE_A);
     }
 
     float3 sunDir = normalize(frame.sun.xyz);

@@ -78,8 +78,9 @@ float HG(float c, float g) {
 float CloudShape(float3 pos, float bottom, float thickness, float t, float thr, bool detail, out float hN) {
     hN = saturate((pos.y - bottom) / thickness);
     float3 p = float3(pos.x + t * 1.4, pos.y, pos.z + t * 0.5);
-    float cover = FBM(p.xz * 0.0014 + 3.0);
-    float3 q = float3(p.x * 0.0036, p.y * 0.0075 + t * 0.003, p.z * 0.0036);
+    // bands stretched along the wind: they converge on the horizon, so at sunrise and sunset they radiate from the sun like crepuscular streaks
+    float cover = FBM(float2(p.x * 0.00085, p.z * 0.0021) + 3.0);
+    float3 q = float3(p.x * 0.0023, p.y * 0.0075 + t * 0.003, p.z * 0.0043);
     float base = LNoise3(q) * 0.58 + LNoise3(q * 2.3 + 5.0) * 0.28 + LNoise3(q * 5.1 + 11.0) * 0.14;
     // taller puffs where the coverage mask is strong, flat bellies everywhere
     float top = lerp(0.55, 1.0, saturate(cover * 1.6 - 0.2));
@@ -104,7 +105,8 @@ CloudOut CloudsPS(VSOut i) {
     float3 o = g_cloud.origin.xyz;
     float rainL = LRainLevel(frame);
     float bottom = g_cloud.layer.x;
-    float thickness = max(g_cloud.layer.y * 30.0, 190.0) * lerp(1.0, 1.9, rainL);
+    float thunder = frame.weatherB.y;
+    float thickness = max(g_cloud.layer.y * 30.0, 190.0) * lerp(1.0, 1.9, rainL) * (1.0 + 0.45 * thunder);
     float top = bottom + thickness;
     float range = max(g_cloud.layer.z, 1400.0);
 
@@ -126,7 +128,7 @@ CloudOut CloudsPS(VSOut i) {
     float3 sunDir = key.dir;
     float cosTheta = dot(dir, sunDir);
     float time = frame.fog.z;
-    float thr = 0.375 - rainL * 0.15;     // storms: much denser cover
+    float thr = 0.375 - rainL * 0.15 - thunder * 0.07;     // storms: much denser cover, thunderheads denser still
 
     float jitter = LIGN(i.pos.xy, frame.prevCamDelta.w);
     float transmittance = 1.0;
@@ -138,6 +140,10 @@ CloudOut CloudsPS(VSOut i) {
     float3 glowDir = normalize(float3(sunDir.x, 0.10, sunDir.z) + float3(1e-4, 0, 0));
     float3 warmUnder = LSky(glowDir, frame, 5, 2) * 1.5;           // sunrise/sunset light bouncing under the deck
     float sunLow = saturate(1.0 - sunDir.y * 3.0);
+    float3 pinkTint = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.66, 0.62), sunLow);   // dawn and dusk: pink and orange rims
+    float flash = frame.weatherC.w;
+    float3 flashPos = g_cloud.origin.xyz + float3(frame.weatherC.x, 0.0, frame.weatherC.z);
+    flashPos.y = bottom + thickness * 0.45;
 
     if (slab) {
         float dt = (t1 - t0) / float(steps);
@@ -164,16 +170,17 @@ CloudOut CloudsPS(VSOut i) {
                 float a = 1.0, b = 1.0, c = 1.0;
                 [unroll]
                 for (int m = 0; m < 3; m++) {
-                    float ph = lerp(HG(cosTheta, 0.80 * c), HG(cosTheta, -0.30 * c), 0.22) * 4.0 * L_PI * 0.14;
-                    sunTerm += a * exp(-od * 0.085 * b) * (0.28 + ph);
+                    float ph = lerp(HG(cosTheta, 0.62 * c), HG(cosTheta, -0.30 * c), 0.22) * 4.0 * L_PI * 0.14;
+                    sunTerm += a * exp(-od * 0.115 * b) * (0.22 + ph);
                     a *= 0.5; b *= 0.5; c *= 0.5;
                 }
                 float powder = 1.0 - exp(-density * 5.0);
                 sunTerm *= lerp(1.0, powder * 1.6, 0.5);
-                float rim = pow(saturate(cosTheta), 8.0) * (1.0 - saturate(od * 0.25)) * 2.5;   // silver lining
-                float3 col = sunCol * 1.5 * (sunTerm + rim) * lerp(1.0, 0.22, rainL)
-                           + lerp(warmUnder * 0.30 + skyTop * 0.10, skyTop * 0.55 + warmUnder * 0.15, saturate(hN * 1.4)) * (0.45 + 0.55 * exp(-od * 0.04)) * lerp(1.0, 0.45, rainL)
+                float rim = pow(saturate(cosTheta), 12.0) * (1.0 - saturate(od * 0.25)) * 1.6;   // silver lining
+                float3 col = sunCol * 1.5 * (sunTerm + rim * pinkTint) * lerp(1.0, 0.22, rainL)
+                           + lerp(warmUnder * 0.30 * pinkTint + skyTop * 0.10, skyTop * 0.55 + warmUnder * 0.15, saturate(hN * 1.4)) * (0.38 + 0.62 * exp(-od * 0.06)) * lerp(1.0, 0.45, rainL) * lerp(1.0, 0.6, thunder)
                            + sunCol * 0.05 * sunLow * (1.0 - hN);
+                if (flash > 0.01) col += float3(0.70, 0.80, 1.0) * flash * 7.0 * exp(-length(pos - flashPos) / 320.0) * (0.35 + 0.65 * saturate(density * 3.0));   // lightning inside the cloud
                 float stepAlpha = 1.0 - exp(-density * dt * 0.05);
                 accum += transmittance * col * stepAlpha;
                 transmittance *= 1.0 - stepAlpha;

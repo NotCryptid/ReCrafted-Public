@@ -2,5 +2,18 @@
   "name": "LuminaRT",
   "author": "Re:Crafted",
   "version": "1.2.0",
-  "description": "Ray-traced soft shadows and light through leaves, physical sky, volumetric clouds, god rays, bloom, filmic grade, fluffy leaf clumps, rippled reflective water, rain puddles and a cinematic End"
+  "apiVersion": 3,
+  "description": "Ray-traced soft shadows and light through leaves, physical sky, volumetric clouds, god rays, bloom, filmic grade, fluffy leaf clumps, rippled reflective water, rain puddles and a cinematic End",
+  "capabilities": {
+    "rayTracing": true,
+    "rtTranslucentQuads": true,
+    "rtEntities": true,
+    "upscalerSharpnessScale": 0.3,
+    "denoiser": "dlss_rr",
+    "denoiserAfterStage": "raytrace",
+    "meshExpansion": [
+      { "layer": "opaque", "faces": ["up"], "instances": 10 },
+      { "layer": "cutout", "faces": "all", "instances": 4 }
+    ]
+  }
 }

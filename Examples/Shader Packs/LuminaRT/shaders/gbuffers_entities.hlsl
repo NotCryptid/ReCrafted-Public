@@ -1,5 +1,7 @@
-// LuminaRT entity shader: identical to the engine's entity.hlsl except that effects blended onto the pack's HDR-packed scene
-// (weather, world border) are written at the scene encoding's scale. Opaque entities stay raw (alpha 1 marks them as such).
+// LuminaRT entity shader: like the engine's entity.hlsl, except that effects blended onto the pack's HDR-packed scene (weather, world
+// border) are written at the scene encoding's scale, and opaque entities are shaded by the ray-traced scene: the sun's shadow from
+// terrain, trees, buildings and other entities, and a little contact occlusion where a mob stands on the ground or between blocks.
+// Opaque entities stay raw otherwise (alpha 1 marks them as not drawn by the pack's lit path).
 // Entity models (players, later mobs): vertex-pulled quads from a structured buffer, textured through
 // the bindless heap, alpha-tested, depth-tested. Positions arrive already in the space the caller's
 // matrix expects (camera-relative world for the world pass, GUI pixels for the inventory doll) and
@@ -9,6 +11,9 @@
 
 #include "rootsig.hlsli"
 #include "glint.hlsli"
+#include "frame.hlsli"
+#include "pack_config.hlsli"
+#include "lib/lumina.hlsli"
 
 struct EntityRoot {
     uint     unused0;   // dword 0 is reserved for indirect draws
@@ -19,7 +24,8 @@ struct EntityRoot {
     GlintParams glint;  // dwords 20-27, see glint.hlsli
     uint     skyTex;    // dword 28: environment/end_sky.png (the end portal's base layer), heap index of a Texture2DArray
     float    gameTime;  // dword 29: (game time % 24000 + partial tick) / 24000, the `GameTime` global
-    uint     pad0, pad1;
+    uint     frameConstants; // dword 30 (API 3): heap index of the FrameConstants buffer, 0 in GUI models
+    uint     blockTextures;  // dword 31 (API 3): heap index of the block atlas (Texture2DArray) for alpha-tested shadow rays, 0 if none
 };
 ConstantBuffer<EntityRoot> g_entity : register(b0);
 
@@ -38,6 +44,7 @@ struct EntityOut {
     nointerpolation uint tex   : TEXCOORD1;
     nointerpolation uint flags : TEXCOORD2;
     float4 clip     : TEXCOORD3;
+    float3 relPos   : TEXCOORD4;   // camera-relative world position
 };
 
 static const uint kCorner[6] = { 0, 1, 2, 2, 3, 0 };
@@ -63,6 +70,7 @@ EntityOut EntityVS(uint vid : SV_VertexID) {
     o.tex = v.tex;
     o.flags = v.flags;
     o.clip = o.position;
+    o.relPos = float3(v.x, v.y, v.z);
     return o;
 }
 
@@ -100,6 +108,40 @@ float3 EndPortalColor(float4 clip, uint portalTex, uint skyTex, float gameTime, 
         color += EndPortalTexel(portalTex, uv) * kEndPortalColors[k];
     }
     return saturate(color);
+}
+
+// Brightness factor from the ray-traced scene for an opaque entity fragment (1 = the vertex lighting as is). Entities have no normals,
+// so the surface normal comes from the screen-space derivatives of the position. With capabilities.rtEntities the rays also see
+// other entities; the origin is lifted off the surface so a model never shadows itself.
+float EntityRTLight(EntityOut i) {
+    ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_entity.frameConstants];
+    if (!LRTReady(frame) || g_entity.blockTextures == 0u) return 1.0;
+    float dist = length(i.relPos);
+    float fade = 1.0 - smoothstep(40.0, 64.0, dist);
+    if (fade <= 0.0) return 1.0;
+    float3 dx = ddx(i.relPos), dy = ddy(i.relPos);
+    float3 N = cross(dx, dy);
+    float nl = dot(N, N);
+    if (nl < 1e-12) return 1.0;
+    N *= rsqrt(nl);
+    if (dot(N, -i.relPos) < 0.0) N = -N;
+    LLight key = LKeyLight(frame);
+    float frameIdx = frame.prevCamDelta.w;
+    float noise = frac(LIGN(i.position.xy, 0.0) + frameIdx * 0.61803398875);
+    float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + frameIdx * 0.75487766625);
+    float3 P = i.relPos + N * 0.07;
+    float shade = 1.0;
+    float sunAmt = saturate(LLuma(key.color) / 2.4);
+    float ndl = dot(N, key.dir);
+    if (sunAmt > 0.01 && ndl > 0.0) {
+        float3 dir = LConeDir(key.dir, key.radius * 1.4, frac(float2(noise + 0.37, noise2 * 1.618)));
+        float vis = LLuma(LShadowTransmit(frame, P, dir, 64.0, g_entity.blockTextures));
+        shade *= 1.0 - (1.0 - vis) * 0.5 * sunAmt * smoothstep(0.0, 0.35, ndl);
+    }
+    float3 aoDir = LCosineDir(N, frac(float2(noise2 + 0.21, noise + 0.77)));
+    float occ = LOcclusionRay(frame, P, aoDir, 1.5, g_entity.blockTextures);
+    shade *= 1.0 - 0.5 * occ;
+    return lerp(1.0, shade, fade);
 }
 
 [RootSignature(RC_ROOTSIG)]
@@ -145,5 +187,6 @@ float4 EntityPS(EntityOut i) : SV_Target0 {
         return float4(lerp(float3(l, l, l), c.rgb, 0.45) * (0.42 / 4.0), c.a * 0.8);   // /4 = L_SCENE_K
     }
     if (c.a < 0.1) discard;
+    if (g_entity.frameConstants != 0u) c.rgb *= EntityRTLight(i);
     return float4(c.rgb, 1.0);
 }

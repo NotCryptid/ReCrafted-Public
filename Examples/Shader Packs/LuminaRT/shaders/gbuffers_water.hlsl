@@ -3,6 +3,16 @@
 #include "common.hlsli"
 #include "lib/lumina.hlsli"
 
+#ifndef WATER_FLOW
+#define WATER_FLOW 1
+#endif
+#ifndef WATER_CLARITY
+#define WATER_CLARITY 0.45
+#endif
+#ifndef WATER_DEPTH_TINT
+#define WATER_DEPTH_TINT 1.0
+#endif
+
 struct VSOut {
     float4 position : SV_Position;
     float3 uvw      : TEXCOORD0;
@@ -154,17 +164,29 @@ float4 GlassColor(VSOut i, float4 c, ConstantBuffer<FrameConstants> frame, LLigh
     float dripM = 0.0;
 #if RAIN_DRIPS
     {
-        float rn = LRainLevel(frame) * smoothstep(0.86, 0.97, i.light.x);
+        float rn = LWetness(frame) * LRainExposure(frame, i.worldPos, n, i.light.x);
         if (rn > 0.02 && abs(n.y) < 0.5) {
-            float4 dr = LRainDrips(i.worldPos, n, frame.fog.z);
-            dripM = dr.w * rn;
-            // beads refract what is behind them: darker, slightly brighter rim from the sky
-            lit = lerp(lit, lit * 0.5 + env * 0.45 + 0.04, dripM);
+            float bead;
+            float wk = saturate(rn * 1.6);
+            float4 dr = LRainDrips(i.worldPos, n, frame.fog.z, saturate(rn * 1.4), bead);
+            float beadM = bead * wk;
+            float trailM = max(dr.w * wk - beadM, 0.0);
+            // beads refract what is behind them: dark body, bright sky rim; the thin trails bend the light a little
+            lit = lerp(lit, lit * 0.40 + env * 0.55 + 0.05, beadM);
+            lit = lerp(lit, lit * 0.62 + env * 0.20, trailM);
+            dripM = max(beadM * 0.95, trailM * 0.5);
         }
     }
 #endif
     float alpha = min(max(max(c.a, fr * 0.9), dripM * 0.9), 0.965);
     return float4(lit / L_SCENE_K, alpha);
+}
+
+// Caustic web cast on sunlit shallow floors: bright contour lines of two drifting noise layers.
+float LCausticWeb(float2 p, float t) {
+    float a = LNoise3(float3(p * 1.7, t * 0.35));
+    float b = LNoise3(float3(p * 2.9 + 7.3, t * 0.5 + 3.0));
+    return pow(saturate(1.0 - abs(a + b - 1.0) * 2.4), 5.0);
 }
 
 float4 WaterColor(VSOut i) {
@@ -182,13 +204,43 @@ float4 WaterColor(VSOut i) {
     float skyL = i.light.x;
     float skyVis = skyL * skyL;
     bool topFace = n.y > 0.7;
+    bool sideFace = abs(n.y) < 0.5;
 
     uint mat = LMaterial(frame, uint(i.uvw.z + 0.5));
     if (mat != MAT_WATER) return GlassColor(i, c, frame, key, V, skyVis);
 
+    // Submerged: the far walls of the water body are just more water, so they must not paint a dark band over the underwater fog
+    if (!topFace && frame.frameMeta.z > 0.5 && frame.frameMeta.z < 1.5 && mat == MAT_WATER) discard;
+    // The eyes are under the surface looking up: a bright Snell window onto the sky, total internal reflection (the underwater fog) outside it
+    if (topFace && frame.frameMeta.z > 0.5 && frame.frameMeta.z < 1.5 && V.y < 0.0) {
+        float2 sl = 0.0;
+#if WATER_WAVES
+        sl = RippleSlope(i.worldPos.xz, t) * float(WATER_WAVE_HEIGHT) * 0.5;
+#endif
+        float3 nb = normalize(float3(sl.x, -1.0, sl.y));
+        float3 rd = refract(-V, nb, 1.333);
+        float3 fogC = LUnderwaterFog(frame);
+        float3 colU = fogC * 0.9;
+        if (dot(rd, rd) > 0.01) {
+            float3 skyC = LSky(normalize(float3(rd.x, max(rd.y, 0.05), rd.z)), frame, 5, 2);
+            float edge = smoothstep(0.0, 0.25, rd.y);
+            colU = lerp(colU, skyC * c.rgb * 3.2 * float3(0.85, 1.0, 1.0) + fogC * 0.3, edge);
+            colU += key.color * 0.35 * pow(saturate(dot(rd, key.dir)), 48.0) * edge;   // soft sun glow, no hard disc (it would ring through the ripples)
+        }
+        return float4(colU / L_SCENE_K, 1.0);
+    }
+
+    // Flow: on a top face the corner heights slope downhill along the current, so the normal's horizontal part gives its direction and speed
+    float2 flowDir = float2(0.0, 0.0);
+    float flowAmt = 0.0;
+    if (topFace) {
+        float fl = length(n.xz);
+        if (fl > 0.025) { flowDir = n.xz / fl; flowAmt = saturate(fl * 7.0); }
+    }
+
     // Calm ponds: four horizontal rays from the surface; a shore within a few blocks on most sides means a small, sheltered pool
     float calm = 0.0;
-    if (topFace && LRTReady(frame) && dist < 70.0) {
+    if (topFace && LRTReady(frame) && dist < 70.0 && flowAmt < 0.05) {
         float3 p0 = i.relPos + float3(0.0, 0.07, 0.0);
         float hits = 0.0;
         hits += (dot(LShadowTransmit(frame, p0, float3(1, 0, 0), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
@@ -202,6 +254,20 @@ float4 WaterColor(VSOut i) {
     if (topFace) {
         float amp = float(WATER_WAVE_HEIGHT) * 0.50;
         float2 sl = RippleSlope(i.worldPos.xz, t);
+#if WATER_FLOW
+        if (flowAmt > 0.02) {
+            // Current: the ripple field is advected along the flow (two phases cross-faded so it never stretches), stretched along it
+            float spd = 0.8 + 2.4 * flowAmt;
+            float2 perp = float2(-flowDir.y, flowDir.x);
+            float2 pw = i.worldPos.xz;
+            float2 pa = flowDir * (dot(pw, flowDir) * 0.6) + perp * dot(pw, perp);
+            float ph0 = frac(t * 0.9), ph1 = frac(t * 0.9 + 0.5);
+            float w0 = 1.0 - abs(2.0 * ph0 - 1.0), w1 = 1.0 - abs(2.0 * ph1 - 1.0);
+            float2 s0 = RippleSlope(pa - flowDir * (ph0 * 1.1 * spd), t);
+            float2 s1 = RippleSlope(pa - flowDir * (ph1 * 1.1 * spd) + 3.7, t);
+            sl = lerp(sl, (s0 * w0 + s1 * w1) * (1.0 + 0.6 * flowAmt), saturate(flowAmt * 3.0));
+        }
+#endif
         float fade = 1.0 - smoothstep(40.0, 150.0, dist);   // far ripples would only alias
         sl *= amp * fade * lerp(1.0, 0.10, calm);
         float rainL = LRainLevel(frame);
@@ -212,8 +278,22 @@ float4 WaterColor(VSOut i) {
     }
 #endif
 
+    // Falling water: streaks of foam and glints racing down the face
+    float fallFoam = 0.0;
+#if WATER_FLOW
+    if (sideFace) {
+        float2 tang = normalize(float2(-n.z, n.x) + float2(1e-4, 0.0));
+        float u = dot(i.worldPos.xz, tang);
+        float a = LNoise3(float3(u * 3.2, i.worldPos.y * 0.8 + t * 5.5, 1.7));
+        float b = LNoise3(float3(u * 7.5 + 4.0, i.worldPos.y * 1.5 + t * 7.4, 5.1));
+        fallFoam = smoothstep(0.55, 0.92, saturate(a * 0.65 + b * 0.5 - 0.12));
+        n = normalize(n + float3(tang.x, 0.0, tang.y) * (b - 0.5) * 0.5);
+        roughSlope = max(roughSlope, 0.10);
+    }
+#endif
+
     // Depth below the surface (ray-traced when available): drives absorption tint, shoreline fade and foam
-    float depthBelow = 8.0;
+    float depthBelow = 14.0;
     float3 floorAlb = 0.0;
     bool sawFloor = false;
 #if RT_REFLECTIONS
@@ -246,7 +326,7 @@ float4 WaterColor(VSOut i) {
     }
 
     float ndv = saturate(dot(n, V));
-    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 3.2);   // grazing views of far water turn into a mirror
     float3 R = reflect(-V, n);
     if (R.y < 0.02) R.y = 0.02 + (0.02 - R.y) * 0.3;   // never reflect below the horizon
     R = normalize(R);
@@ -280,30 +360,53 @@ float4 WaterColor(VSOut i) {
 #endif
     glitter *= smoothstep(0.0, 0.08, key.dir.y) * skyVis;
 
-    // Body colour: biome tint, light absorbed with depth (red first), the lit floor shows through shallows
+    // Body colour (Beer-Lambert): light is absorbed with depth, red first; the biome tint decides what is scattered back.
+    // Shallows stay clear and show the lit floor, deeper water gains a rich tinted body and goes nearly opaque and dark.
+    float tintK = float(WATER_DEPTH_TINT);
+    float sigmaA = lerp(0.95, 0.30, saturate(float(WATER_CLARITY)));            // opacity per block of depth
     float3 amb = LAmbient(float3(0, 1, 0), frame, key);
     float3 tintC = c.rgb;
     float3 skyIn = amb * lerp(0.15, 1.0, skyVis) + key.color * 0.3 * saturate(key.dir.y) * skyVis;
-    float3 absorb = exp(-depthBelow * float3(0.55, 0.17, 0.10));
-    float3 deepCol = tintC * float3(0.20, 0.55, 0.70) * skyIn * 0.35 + tintC * 0.006;
+    float3 absorb = exp(-depthBelow * float3(0.55, 0.17, 0.10) * tintK);
+    float3 deepCol = tintC * float3(0.20, 0.55, 0.70) * (skyIn * 0.40 + 0.022 * saturate(key.dir.y * 2.0 + 0.4)) + tintC * 0.006;
+    float dl = LLuma(deepCol);
+    deepCol = max(lerp(float3(dl, dl, dl), deepCol, 1.0 + 0.45 * tintK), 0.0);
+    deepCol *= lerp(1.0, 0.45, saturate((depthBelow - 4.0) / 22.0));            // the abyss darkens
     float3 floorLit = floorAlb * skyIn * 0.9 * absorb;
     float3 body = lerp(deepCol, floorLit + deepCol * (1.0 - absorb) * 0.7, sawFloor ? saturate(absorb.g * 1.1) : 0.0);
+    // sun-lit shallows glow turquoise (light scattered by the water column over a bright floor)
+    float shallowGlow = exp(-depthBelow * 0.55) * saturate(key.dir.y) * skyVis;
+    body += tintC * float3(0.15, 0.85, 0.75) * key.color * shallowGlow * 0.10;
+    // thin wave crests against a low sun transmit a little light
+    float backlit = pow(saturate(dot(-V, key.dir) * 0.5 + 0.5), 4.0) * saturate(roughSlope * 2.0) * saturate(key.dir.y * 3.0);
+    body += tintC * float3(0.2, 0.9, 0.7) * key.color * backlit * 0.12 * skyVis;
 
     float reflGlow = ringGlow;
-    float reflW = lerp(fresnel, 1.0, 0.0) * lerp(0.35, 1.0, skyVis);
-    float3 lit = lerp(body, refl, saturate(reflW)) + glitter;
+    float reflW = saturate(fresnel * 1.15) * lerp(0.35, 1.0, skyVis);
+    float3 lit = lerp(body, refl, reflW) + glitter;
     lit += (env * 0.35 + key.color * 0.06 * skyVis + 0.015) * reflGlow;   // ripple crests catch the sky
 
     float vanillaFog = LVanillaFog(dist, frame);
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5)
         lit = LApplyFog(lit, dist, normalize(i.relPos), frame, vanillaFog);
 
-    float shallow = sawFloor ? smoothstep(0.0, 2.2, depthBelow) : 1.0;
     float foam = sawFloor ? smoothstep(0.55, 0.05, depthBelow) * (0.55 + 0.45 * LNoise3(float3(i.worldPos.xz * 2.6, t * 0.6))) : 0.0;
-    lit = lerp(lit, (float3(0.9, 0.93, 0.95) * skyIn * 1.4 + key.color * 0.5 * skyVis) * 0.9, saturate(foam) * 0.65);
-    float alpha = lerp(c.a * 0.82, 0.97, saturate(fresnel * 1.4));
-    alpha = lerp(alpha * 0.40, alpha, shallow);
+    foam = max(foam, fallFoam * 0.8);
+    float3 foamCol = (float3(0.9, 0.93, 0.95) * skyIn * 1.4 + key.color * 0.5 * skyVis) * 0.9;
+    lit = lerp(lit, foamCol, saturate(foam) * 0.65);
+
+    // Opacity: 1 - exp(-sigma * depth), never below a faint veil, so big lakes and oceans read as solid water and shallows stay see-through
+    float opaq = 1.0 - exp(-depthBelow * sigmaA);
+    float alpha = max(opaq, lerp(0.22, 0.10, saturate(float(WATER_CLARITY))));
+    alpha = lerp(alpha, 0.97, saturate(fresnel * 1.3));
     alpha = max(alpha, saturate(foam) * 0.85);
+#if WATER_CAUSTICS
+    // sunlit caustics on the shallow floor: added back through the translucent surface (divided by alpha so they survive blending)
+    if (sawFloor && topFace) {
+        float cw = LCausticWeb(i.worldPos.xz, t) * exp(-depthBelow * 0.9) * saturate(key.dir.y * 2.0) * skyVis * (1.0 - smoothstep(30.0, 60.0, dist));
+        lit += (floorAlb * 0.5 + 0.03) * key.color * cw * 1.6 / max(alpha, 0.12);
+    }
+#endif
     alpha = saturate(max(alpha, vanillaFog));
     alpha = min(alpha, 0.965);
     return float4(lit / L_SCENE_K, alpha);

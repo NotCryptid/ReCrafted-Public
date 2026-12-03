@@ -12,8 +12,23 @@
 #ifndef RAIN_DRIPS
 #define RAIN_DRIPS 1
 #endif
+#ifndef NETHER_ATMOSPHERE
+#define NETHER_ATMOSPHERE 1
+#endif
+#ifndef NETHER_EMBERS
+#define NETHER_EMBERS 1
+#endif
+#ifndef RAIN_STREAKS
+#define RAIN_STREAKS 1
+#endif
 #ifndef DUST_MOTES
 #define DUST_MOTES 1
+#endif
+#ifndef DUST_DENSITY
+#define DUST_DENSITY 0.7
+#endif
+#ifndef DUST_SIZE
+#define DUST_SIZE 1.0
 #endif
 #ifndef LEAF_CLUMPS
 #define LEAF_CLUMPS 1
@@ -144,6 +159,16 @@ float LMoonIllum(float phase) {
 
 float LAerosol(float haze) { return 1.0 + haze * 1.4; }
 
+/// The Nether's biome haze colour (linear): the engine's fog colour per biome (nether wastes red-brown, crimson forest deep red, warped forest
+/// teal, soul sand valley blue-green, basalt deltas grey-purple) with its hue kept but lifted into a visible, slightly more saturated range.
+float3 LNetherFogColor(ConstantBuffer<FrameConstants> frame) {
+    float3 c = LSrgbToLinear(frame.fogRGB.rgb);
+    float m = max(max(c.r, c.g), max(c.b, 1e-4));
+    float l = LLuma(c);
+    c = lerp(float3(l, l, l), c, 1.25);
+    return max(c, 0.0) / m * clamp(m * 3.0, 0.06, 0.21);
+}
+
 LLight LKeyLight(ConstantBuffer<FrameConstants> frame) {
     LLight l;
     uint dim = LDimension(frame);
@@ -263,11 +288,26 @@ float3 LEndFog(float3 d) {
     return float3(0.075, 0.068, 0.056) + float3(0.20, 0.18, 0.145) * band * 0.55;
 }
 
+/// The Nether "sky": the biome haze colour, brightest at the horizon and falling off toward the bedrock ceiling above
+/// (so the glow of the lava sea reads against a dark roof); below the horizon it warms toward the lava light.
+float3 LNetherSky(float3 d, ConstantBuffer<FrameConstants> frame) {
+#if NETHER_ATMOSPHERE
+    float3 c = LNetherFogColor(frame);
+    float up = smoothstep(0.0, 0.85, d.y);
+    float dn = smoothstep(0.0, 0.7, -d.y);
+    float3 sky = c * lerp(1.0, 0.30, up) * (1.0 + 0.45 * dn);
+    sky += float3(0.95, 0.34, 0.08) * 0.035 * dn;
+    return sky;
+#else
+    return LSrgbToLinear(frame.fogRGB.rgb);
+#endif
+}
+
 /// Sky radiance in direction `d` (without sun/moon discs): used by the sky pass, reflections and fog.
 float3 LSky(float3 d, ConstantBuffer<FrameConstants> frame, int nv, int nl) {
     uint dim = LDimension(frame);
     if (dim == 2u) return LEndSky(d, false);
-    if (dim == 1u) return LSrgbToLinear(frame.fogRGB.rgb);
+    if (dim == 1u) return LNetherSky(d, frame);
     float3 sun = normalize(frame.sun.xyz);
     float3 moon = normalize(frame.moon.xyz);
     float aer = LAerosol(float(ATMOSPHERE_HAZE));
@@ -292,7 +332,16 @@ float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
         c += float3(0.9, 0.85, 0.7) * 0.03 * (0.5 + 0.5 * dot(n, L_END_LIGHT_DIR));
         return c;
     }
-    if (dim == 1u) return LSrgbToLinear(frame.fogRGB.rgb) * 0.55 + 0.05;
+    if (dim == 1u) {
+#if NETHER_ATMOSPHERE
+        // no sky: haze-coloured ambient, darker toward the bedrock ceiling, with the glow of the lava sea lighting undersides
+        float3 c = LNetherFogColor(frame) * lerp(0.40, 1.05, 0.5 + 0.5 * n.y) + 0.018;
+        c += float3(0.95, 0.34, 0.08) * 0.05 * (0.5 - 0.5 * n.y);
+        return c;
+#else
+        return LSrgbToLinear(frame.fogRGB.rgb) * 0.55 + 0.05;
+#endif
+    }
     float3 up = LSky(float3(0.0, 1.0, 0.0), frame, 4, 2);
     float3 side = LSky(normalize(float3(n.x, 0.35, n.z) + float3(1e-4, 0.0, 0.0)), frame, 4, 2);
     float horiz = 1.0 - abs(n.y);
@@ -305,11 +354,19 @@ float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
 }
 
 /// Aerial perspective: extinction of `col` over `dist` blocks toward the atmosphere colour in `viewDir` (surface -> far).
+/// Underwater in-scatter colour: the engine's (biome) water fog colour lifted toward a clear blue-green by daylight, so the water
+/// column is lit by the sky instead of being a dark navy void; it fades to the engine colour at night and in the Nether.
+float3 LUnderwaterFog(ConstantBuffer<FrameConstants> frame) {
+    float day = smoothstep(-0.12, 0.45, normalize(frame.sun.xyz).y) * lerp(0.55, 1.0, saturate(frame.sun.w));
+    float3 clear = float3(0.030, 0.17, 0.24) * (0.22 + 0.78 * day);
+    return lerp(frame.fogColor.rgb, clear, 0.65);
+}
+
 float3 LApplyFog(float3 col, float dist, float3 viewDir, ConstantBuffer<FrameConstants> frame, float vanillaFog) {
     float3 fogCol;
     float amount;
     if (frame.fogColor.w > 0.5) {
-        fogCol = frame.fogColor.rgb;
+        fogCol = (frame.frameMeta.z > 0.5 && frame.frameMeta.z < 1.5) ? LUnderwaterFog(frame) : frame.fogColor.rgb;
         amount = vanillaFog;
     } else {
         uint dim = LDimension(frame);
@@ -317,8 +374,14 @@ float3 LApplyFog(float3 col, float dist, float3 viewDir, ConstantBuffer<FrameCon
             fogCol = LEndFog(viewDir);
             amount = max(vanillaFog, 1.0 - exp(-dist * 0.0042));
         } else if (dim == 1u) {
+#if NETHER_ATMOSPHERE
+            // thick haze: exponential extinction toward the biome colour, a touch brighter far away (light scattered by the dust)
+            fogCol = LNetherSky(viewDir, frame) * (1.0 + 0.35 * saturate(dist / 120.0));
+            amount = max(vanillaFog, 1.0 - exp(-dist * 0.016));
+#else
             fogCol = LSrgbToLinear(frame.fogRGB.rgb);
             amount = vanillaFog;
+#endif
         } else {
             float h = float(ATMOSPHERE_HAZE);
             float dens = 0.0007 + 0.0014 * h + saturate(1.0 - frame.sun.w) * 0.0016;   // rain mist
@@ -339,11 +402,13 @@ float LVanillaFog(float dist, ConstantBuffer<FrameConstants> frame) {
 // MARK: - Material classes (table uploaded by the engine; see MaterialClass in Sources/ReCrafted/MaterialTable.swift)
 
 static const uint MAT_STANDARD = 0, MAT_GRASS = 1, MAT_LEAVES = 2, MAT_PLANT = 3, MAT_OBSIDIAN = 4, MAT_METAL = 5, MAT_POLISHED = 6,
-                  MAT_GLASS = 7, MAT_ICE = 8, MAT_WATER = 9, MAT_CLOTH = 10, MAT_WOOD = 11, MAT_GRANULAR = 12, MAT_EMISSIVE = 13, MAT_STONE = 14;
+                  MAT_GLASS = 7, MAT_ICE = 8, MAT_WATER = 9, MAT_CLOTH = 10, MAT_WOOD = 11, MAT_GRANULAR = 12, MAT_EMISSIVE = 13, MAT_STONE = 14,
+                  MAT_TUFT = 15, MAT_TALLGRASS = 16;
+bool LIsPlantClass(uint c) { return c == MAT_PLANT || c == MAT_TUFT || c == MAT_TALLGRASS; }
 
 uint LMaterial(ConstantBuffer<FrameConstants> frame, uint layer) {
     uint idx = asuint(frame.frameMeta.w);
-    if (idx == 0u || idx > 0xFFFFu) return MAT_STANDARD;
+    if (idx == 0u || idx > 0xFFFFu || layer >= 0xFFFFu) return MAT_STANDARD;   // 0xFFFF is the entity proxy layer (API 3 rtEntities)
     ByteAddressBuffer mt = ResourceDescriptorHeap[idx];
     return mt.Load(layer * 4u);
 }
@@ -391,8 +456,17 @@ bool LHitTexel(ConstantBuffer<FrameConstants> frame, inout RayQuery<RAY_FLAG_FOR
                out float4 tx, out float3 tint, out uint cls) {
     uint prim = q.CommittedPrimitiveIndex();
     StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
-    uint4 meta = metaBuf[prim >> 1];
+    // API 3: with capabilities.rtEntities the TLAS has a second instance (entity proxy quads). Its InstanceID is the offset of its
+    // metadata in the same buffer, so the quad's record is always at (PrimitiveIndex >> 1) + InstanceID. Entity records carry layer
+    // 0xFFFF: opaque, untextured, tinted by the entity's lit colour.
+    uint4 meta = metaBuf[(prim >> 1) + q.CommittedInstanceID()];
     uint layer = meta.z & 0xFFFFu;
+    if (layer == 0xFFFFu) {
+        cls = MAT_STANDARD;
+        tx = float4(0.5, 0.5, 0.5, 1.0);
+        tint = pow(float3((meta.y >> 16) & 255u, (meta.y >> 8) & 255u, meta.y & 255u) / 255.0, 2.2);
+        return true;
+    }
     cls = LMaterial(frame, layer);
     float2 bary = q.CommittedTriangleBarycentrics();
     float2 uv1 = (prim & 1u) == 0u ? float2(1, 0) : float2(1, 1);
@@ -438,7 +512,7 @@ LRTHit LTraceClosest(ConstantBuffer<FrameConstants> frame, float3 relOrigin, flo
         }
         uint prim = q.CommittedPrimitiveIndex();
         StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
-        uint4 meta = metaBuf[prim >> 1];
+        uint4 meta = metaBuf[(prim >> 1) + q.CommittedInstanceID()];
         float3 nrm = float3(meta.x & 1023u, (meta.x >> 10) & 1023u, (meta.x >> 20) & 1023u) / 1023.0 * 2.0 - 1.0;
         float nl2 = dot(nrm, nrm);
         r.normal = nl2 > 1e-5 ? nrm * rsqrt(nl2) : float3(0, 1, 0);
@@ -479,7 +553,8 @@ float3 LShadeHit(LRTHit h, ConstantBuffer<FrameConstants> frame, LLight key, flo
     float ndl = saturate(dot(h.normal, key.dir));
     float sk = h.skyLight;
     float3 lit = ambient * (0.25 + 0.75 * sk * sk) + key.color * ndl * smoothstep(0.2, 0.9, sk) * 0.85;
-    lit += float3(1.0, 0.62, 0.28) * h.emissive * 2.2;
+    float3 ec = h.albedo / max(max(h.albedo.r, max(h.albedo.g, h.albedo.b)), 0.05);   // each source glows in its own colour (lava, glowstone, soul fire)
+    lit += lerp(float3(1.0, 0.62, 0.28), ec, 0.7) * h.emissive * 2.2;
     return h.albedo * lit;
 }
 
@@ -517,7 +592,7 @@ float3 LShadowTransmit(ConstantBuffer<FrameConstants> frame, float3 relOrigin, f
             // transparent texel: nothing here
         } else if (cls == MAT_LEAVES) {
             trans *= saturate(tx.rgb * tint * 3.0 + 0.05) * 0.46;       // light filtered through a leaf: green, partial
-        } else if (cls == MAT_PLANT) {
+        } else if (LIsPlantClass(cls)) {
             trans *= saturate(tx.rgb * tint * 2.6 + 0.08) * 0.62;        // thin stems and blades: faint shadow
         } else {
             return 0.0;
@@ -554,7 +629,7 @@ float LOcclusionRay(ConstantBuffer<FrameConstants> frame, float3 relOrigin, floa
         float w = 1.0;
         if (cls == MAT_GLASS || cls == MAT_WATER) w = 0.0;
         else if (tx.a < 0.5) w = 0.0;
-        else if (cls == MAT_LEAVES || cls == MAT_PLANT) w = 0.3;
+        else if (cls == MAT_LEAVES || LIsPlantClass(cls)) w = 0.3;
         if (w > 0.0) { occ = max(occ, w * saturate(1.0 - (acc + th) / tMax)); if (w >= 1.0) break; }
         o += dir * (th + 0.02);
         acc += th + 0.02;
@@ -585,40 +660,78 @@ float2 LRainRipple(float2 p, float t) {
 
 float LRainLevel(ConstantBuffer<FrameConstants> frame) { return saturate(1.0 - frame.sun.w); }
 
-/// Rain drops that land on a vertical slick face and run down it: returns (normal offset xyz, wet mask).
-/// Columns of beads that gather, stop, and slide down leaving thin wet trails; plus tiny static droplets.
-float4 LRainDrips(float3 wp, float3 N, float t) {
+/// Rain-landing height of the column holding `xz` (absolute world coordinates; frame.weatherA is the engine's heightmap, only live while it
+/// rains and the pack draws the rain). Returns false where nothing precipitates (desert, snow columns); outside the window or without data
+/// the sky counts as open.
+bool LRainColumn(ConstantBuffer<FrameConstants> frame, float2 xz, out float h) {
+    h = -1000.0;
+    uint idx = asuint(frame.weatherA.x);
+    if (idx == 0u) return true;
+    int2 o = int2(asint(frame.weatherA.y), asint(frame.weatherA.z));
+    int2 c = int2(floor(xz));
+    int2 rel = c - o;
+    if (any(rel < 0) || any(rel >= 64)) return true;
+    ByteAddressBuffer hm = ResourceDescriptorHeap[idx];
+    uint v = hm.Load(((c.x & 63) + ((c.y & 63) << 6)) * 4);
+    h = float(int(v >> 2) - 1024);
+    return (v & 3u) == 1u;
+}
+
+/// 0..1: how much rain reaches the surface point `wp` (face normal `N`). Uses the rain heightmap when the engine provides one (a vertical face
+/// is wet when the column in front of it is open above this height), else the vertex sky light.
+float LRainExposure(ConstantBuffer<FrameConstants> frame, float3 wp, float3 N, float skyLight) {
+    float lightExp = smoothstep(0.86, 0.97, skyLight);
+    if (asuint(frame.weatherA.x) == 0u) return lightExp;
+    float h;
+    float2 xz = wp.xz + N.xz * 0.35;
+    bool rainy = LRainColumn(frame, xz, h);
+    return rainy ? smoothstep(h - 0.3, h + 0.2, wp.y + 0.05) : 0.0;
+}
+
+/// Rain drops that land on a vertical slick face and run down it. Returns (normal offset xyz, wet mask); `bead` is the part of the mask that
+/// is a gathered drop (a lens: dark, refractive), the rest being the thin wet trail and tiny static droplets. `wet` (0..1) thins the drops
+/// out as the surface dries. Runners follow irregular paths x(y), move in stop-and-go falls and leave a trail behind them.
+float4 LRainDrips(float3 wp, float3 N, float t, float wet, out float bead) {
     float3 th = normalize(cross(N, float3(0, 1, 0)) + float3(1e-4, 0, 0));
-    float uw = dot(wp, th);
-    float u = uw * 4.0;
+    float u = dot(wp, th);
     float v = wp.y;
-    float col = floor(u);
-    float fu = frac(u) - 0.5;
-    float h1 = LHash21(float2(col, 3.7 + floor(v * 0.5)));
-    float h2 = LHash21(float2(col * 1.7, 9.1));
-    // slow stop-and-go fall along the face (periodic in world height so every block shows droplets)
-    float speed = 0.05 + 0.07 * h1;
-    float ph = frac(t * speed + h2);
-    float stagger = 0.5 + 0.5 * sin(t * (0.6 + h1) + h2 * 20.0);
-    ph = frac(ph + 0.04 * stagger);
-    float period = 1.6;
-    float vloc = frac(v / period + h2) * period;
-    float pos = (1.0 - ph) * period;
-    float dy = vloc - pos;
-    float wobble = sin(v * 17.0 + h1 * 6.28) * 0.07 + sin(v * 41.0 + h2 * 9.0) * 0.03;
-    float lx = fu + wobble * saturate(dy);
-    float bead = smoothstep(0.34, 0.06, length(float2(lx, dy * 7.0)));
-    float trail = (dy > 0.0 && dy < 0.9) ? smoothstep(0.10, 0.0, abs(lx)) * (1.0 - dy / 0.9) * 0.7 : 0.0;
-    float present = step(0.55, LHash21(float2(col * 0.37, 1.3)));
-    bead *= present; trail *= present;
-    // static micro droplets
-    float2 g = float2(uw * 14.0, v * 14.0);
+    float beadAcc = 0.0, trailAcc = 0.0;
+    float2 nOff = 0.0;
+    [unroll]
+    for (int L = 0; L < 2; L++) {
+        float cw = L == 0 ? 0.24 : 0.37;
+        float col = floor(u / cw);
+        float3 h = LHash33(float3(col, float(L) * 13.0 + 1.0, floor(v / 24.0)));
+        if (h.x > 0.85 * saturate(wet * 1.3)) continue;               // fewer runners while the surface dries
+        float period = (L == 0 ? 2.6 : 3.9) * (0.8 + 0.5 * h.y);
+        float spd = 0.10 + 0.10 * h.z;
+        float fall = spd * (t + 0.95 * sin(t * 1.3 + h.y * 31.0) / 1.3);   // stop-and-go: the drop nearly halts, then lurches on
+        float w = frac((v + fall) / period + h.z * 7.0);              // 0 at the head, growing upward along the run
+        float vh = w * period;                                        // height above the bead
+        // irregular path: x depends on the height only, so the trail follows the very path the bead took
+        float vabs = v + fall;
+        float path = 0.03 * sin(vabs * 6.1 + h.y * 40.0) + 0.02 * sin(vabs * 15.7 + h.z * 23.0) + (h.y - 0.5) * 0.04;
+        float lx = (frac(u / cw) - 0.5 + 0.0) * cw - path;
+        float rad = 0.05 + 0.03 * h.z;
+        float vs = vh > 0.5 * period ? vh - period : vh;              // signed height above the bead
+        float2 q = float2(lx / (rad * 0.8), vs / (rad * 1.5));
+        float b = smoothstep(1.0, 0.35, length(q));
+        float trailLen = 0.9 + 1.2 * h.y;
+        float tw = 0.010 + 0.005 * sin(vabs * 31.0 + h.z * 9.0);
+        float tr = vh > 0.0 && vh < trailLen ? smoothstep(tw, 0.0, abs(lx)) * (1.0 - vh / trailLen) * smoothstep(0.0, 0.05, vh) : 0.0;
+        beadAcc = max(beadAcc, b);
+        trailAcc = max(trailAcc, tr);
+        nOff += float2(-q.x * 0.9, -q.y * 0.6) * b;
+    }
+    // tiny static droplets that dot the whole face
+    float2 g = float2(u * 13.0, v * 13.0);
     float2 cell = floor(g);
     float hh = LHash21(cell + 5.1);
     float2 fc = frac(g) - 0.5 - (float2(LHash21(cell + 1.3), LHash21(cell + 7.7)) - 0.5) * 0.5;
-    float micro = step(0.82, hh) * smoothstep(0.30, 0.10, length(fc));
-    float mask = saturate(max(bead, max(trail * 0.6, micro * 0.7)));
-    float3 off = th * (fu * -1.5 * max(bead, micro)) + float3(0, -(dy > 0 ? 0.6 : 0.0) * bead, 0);
+    float micro = step(1.0 - 0.18 * saturate(wet * 1.2), hh) * smoothstep(0.30, 0.10, length(fc));
+    bead = saturate(max(beadAcc, micro * 0.8));
+    float mask = saturate(max(bead, trailAcc));
+    float3 off = th * nOff.x + float3(0, nOff.y, 0) + th * (fc.x * -1.2 * micro);
     return float4(off, mask);
 }
 
@@ -663,7 +776,7 @@ bool LSolidAlong(ConstantBuffer<FrameConstants> frame, float3 relOrigin, float3 
         float th = q.CommittedRayT();
         float4 tx; float3 tint; uint cls;
         LHitTexel(frame, q, metaIdx, blockTex, tx, tint, cls);
-        bool open = (cls == MAT_LEAVES) || (cls == MAT_PLANT) || (cls == MAT_GLASS) || (cls == MAT_WATER) || (tx.a < 0.5);
+        bool open = (cls == MAT_LEAVES) || LIsPlantClass(cls) || (cls == MAT_GLASS) || (cls == MAT_WATER) || (tx.a < 0.5);
         if (!open) return true;
         o += dir * (th + 0.02);
         tLeft -= th + 0.02;

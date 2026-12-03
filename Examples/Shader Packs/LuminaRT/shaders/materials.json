@@ -1,0 +1,266 @@
+{
+ "format": 1,
+ "comment": "Material class per block texture layer. First matching rule wins; a rule matches when any `contains` substring, `suffix`, `prefix` or `equals` entry matches the lower-cased texture name and no `exclude` substring does. The value is uploaded as one uint per layer (ByteAddressBuffer, heap index in frame.frameMeta.w); the pack's shaders define what each number means.",
+ "default": 0,
+ "rules": [
+  {
+   "value": 9,
+   "name": "water",
+   "contains": [
+    "water_"
+   ],
+   "suffix": [
+    "water"
+   ]
+  },
+  {
+   "value": 13,
+   "name": "emissive",
+   "contains": [
+    "lava",
+    "magma",
+    "glowstone",
+    "sea_lantern",
+    "shroomlight",
+    "froglight",
+    "jack_o_lantern",
+    "redstone_lamp_on",
+    "ochre",
+    "fire_",
+    "torch"
+   ],
+   "exclude": [
+    "lantern_chain"
+   ]
+  },
+  {
+   "value": 1,
+   "name": "grassTop",
+   "suffix": [
+    "grass_block_top",
+    "block/grass_block_top"
+   ]
+  },
+  {
+   "value": 2,
+   "name": "leaves",
+   "contains": [
+    "_leaves"
+   ],
+   "suffix": [
+    "leaves"
+   ]
+  },
+  {
+   "value": 16,
+   "name": "tallGrass",
+   "comment": "Replaced by the pack's own blade cards (see meshExpansion); the vanilla cross quads are hidden by the vertex shader.",
+   "contains": [
+    "tall_grass",
+    "large_fern"
+   ]
+  },
+  {
+   "value": 15,
+   "name": "tuft",
+   "contains": [
+    "short_grass",
+    "fern"
+   ]
+  },
+  {
+   "value": 3,
+   "name": "plant",
+   "contains": [
+    "short_grass",
+    "tall_grass",
+    "fern",
+    "seagrass",
+    "kelp",
+    "sugar_cane",
+    "vine",
+    "wheat_stage",
+    "carrots_stage",
+    "potatoes_stage",
+    "beetroots_stage",
+    "sweet_berry",
+    "tulip",
+    "dandelion",
+    "poppy",
+    "orchid",
+    "allium",
+    "azure_bluet",
+    "cornflower",
+    "lily_of",
+    "rose_bush",
+    "peony",
+    "lilac",
+    "sapling",
+    "dead_bush",
+    "bamboo",
+    "hanging_roots",
+    "flower",
+    "bush",
+    "sunflower",
+    "pitcher",
+    "torchflower",
+    "pink_petals"
+   ]
+  },
+  {
+   "value": 4,
+   "name": "obsidian",
+   "contains": [
+    "obsidian"
+   ]
+  },
+  {
+   "value": 5,
+   "name": "metal",
+   "contains": [
+    "iron_block",
+    "gold_block",
+    "diamond_block",
+    "emerald_block",
+    "netherite_block",
+    "copper_block",
+    "cut_copper",
+    "exposed_copper",
+    "weathered_copper",
+    "oxidized_copper",
+    "copper_grate",
+    "copper_bulb",
+    "chiseled_copper",
+    "lapis_block",
+    "raw_iron_block",
+    "iron_bars",
+    "block/chain",
+    "anvil",
+    "cauldron_top",
+    "beacon",
+    "heavy_core"
+   ]
+  },
+  {
+   "value": 8,
+   "name": "ice",
+   "contains": [
+    "packed_ice",
+    "blue_ice",
+    "frosted_ice"
+   ],
+   "suffix": [
+    "block/ice"
+   ]
+  },
+  {
+   "value": 7,
+   "name": "glass",
+   "contains": [
+    "glass"
+   ],
+   "exclude": [
+    "glazed"
+   ]
+  },
+  {
+   "value": 6,
+   "name": "polished",
+   "contains": [
+    "polished_",
+    "smooth_stone",
+    "quartz_block",
+    "quartz_pillar",
+    "smooth_quartz",
+    "chiseled_quartz",
+    "calcite",
+    "purpur_block",
+    "end_stone_bricks",
+    "stone_bricks",
+    "tuff_bricks",
+    "deepslate_tiles",
+    "deepslate_bricks",
+    "prismarine"
+   ]
+  },
+  {
+   "value": 10,
+   "name": "cloth",
+   "contains": [
+    "wool",
+    "carpet",
+    "_bed",
+    "moss",
+    "hay_block",
+    "sponge"
+   ]
+  },
+  {
+   "value": 11,
+   "name": "wood",
+   "contains": [
+    "planks",
+    "_log",
+    "_wood",
+    "stripped_",
+    "bookshelf",
+    "barrel",
+    "crafting_table",
+    "chest",
+    "door",
+    "trapdoor",
+    "fence",
+    "composter",
+    "jukebox",
+    "note_block",
+    "bamboo_block",
+    "mangrove_roots"
+   ]
+  },
+  {
+   "value": 12,
+   "name": "granular",
+   "contains": [
+    "dirt",
+    "sand",
+    "gravel",
+    "mud",
+    "clay",
+    "farmland",
+    "podzol",
+    "mycelium",
+    "soul_soil",
+    "snow",
+    "powder",
+    "concrete_powder",
+    "grass_block_side",
+    "grass_path",
+    "dirt_path",
+    "netherrack",
+    "basalt",
+    "nylium"
+   ]
+  },
+  {
+   "value": 14,
+   "name": "stone",
+   "contains": [
+    "stone",
+    "cobble",
+    "deepslate",
+    "brick",
+    "andesite",
+    "granite",
+    "diorite",
+    "sandstone",
+    "concrete",
+    "tuff",
+    "blackstone",
+    "terracotta",
+    "_ore",
+    "prismarine",
+    "end_stone"
+   ]
+  }
+ ]
+}
