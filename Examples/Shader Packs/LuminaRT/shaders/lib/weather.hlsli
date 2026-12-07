@@ -143,6 +143,91 @@ float3 LRainOverlay(float3 hdr, float2 uv, float depth, ConstantBuffer<FrameCons
 
 // MARK: - Lens droplets
 
+/// One water bead on the lens: a small dome. `p` is the pixel and `c` the bead centre in screen-height units, `r` its radius. Inside the bead the
+/// image is flipped and condensed (a ball lens); `off` accumulates where to sample instead, `mask` the dark refractive rim, `shine` the window
+/// reflection that sits on the upper left of every real drop.
+void LLensBead(float2 p, float2 c, float r, float squash, float aa, inout float2 off, inout float mask, inout float shine) {
+    float2 d = (p - c) * float2(1.0, squash);
+    float len = length(d);
+    if (len > r + aa) return;
+    float cover = 1.0 - smoothstep(r - aa, r + aa, len);
+    float2 k = d / r;
+    float z = sqrt(saturate(1.0 - dot(k, k)));
+    float3 n = float3(k, z);
+    off += -d * (1.45 * cover);
+    mask = max(mask, cover * (0.18 + 0.82 * pow(1.0 - z, 2.2)));
+    float3 L = normalize(float3(-0.42, -0.62, 0.66));
+    shine = max(shine, cover * (pow(saturate(dot(n, L)), 26.0) + 0.22 * pow(saturate(dot(n, -L * float3(1, 1, -1))), 10.0) * (1.0 - z)));
+}
+
+float2 LLensRot(float2 p, float a) { float s = sin(a), c = cos(a); return float2(c * p.x - s * p.y, s * p.x + c * p.y); }
+
+/// Static beads on a jittered grid. Every cell holds at most one bead, centred well inside the cell and never larger than 30 % of it, so no bead is
+/// ever cut off by a cell edge. Beads swell in, sit, then shrink as they evaporate; the grid is rotated per layer so nothing lines up.
+void LLensStatic(float2 p, float cellSz, float rMin, float rMax, float density, float rate, float seed, float rot, float t, float aa,
+                 inout float2 off, inout float mask, inout float shine) {
+    float2 g = LLensRot(p, rot) / cellSz + seed * 13.7;
+    float2 cell = floor(g), f = frac(g);
+    float3 h = LHash33(float3(cell, seed));
+    if (h.x > density) return;
+    float3 h2 = LHash33(float3(cell.yx + 5.3, seed + 2.0));
+    float ph = frac(t * rate * (0.6 + 0.8 * h2.x) + h.z * 11.0);
+    float life = smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(0.72, 1.0, ph));
+    float r = lerp(rMin, rMax, h.y * h.y) * life;
+    if (r < aa * 0.6) return;
+    float2 c = 0.3 + 0.4 * float2(h2.y, h2.z);
+    float2 o = 0.0; float m = 0.0, sh = 0.0;
+    LLensBead(f * cellSz, c * cellSz, r, 0.86, aa, o, m, sh);
+    // the offset was computed in the rotated frame: rotate it back
+    off += LLensRot(o, -rot);
+    mask = max(mask, m);
+    shine = max(shine, sh);
+}
+
+/// Drops that run down the glass and leave a trail. One drop per column: it slides with stop-and-go speed, a thin wet line behind it,
+/// and now and then a tiny bead left in the trail.
+void LLensRunners(float2 p, float colW, float rMin, float rMax, float density, float speed, float seed, float t, float aa,
+                  inout float2 off, inout float mask, inout float shine) {
+    float gx = p.x / colW + seed * 7.1;
+    float col = floor(gx);
+    float3 h = LHash33(float3(col, seed, 3.0));
+    if (h.x > density) return;
+    float3 h2 = LHash33(float3(col * 1.7, seed + 9.0, 8.0));
+    float tau = frac(t * speed * (0.55 + 0.9 * h.y) + h2.x * 13.0);
+    // stop-and-go: the monotone sum of a ramp and a slow wobble
+    float Y = tau + 0.022 * sin(tau * 31.0 + h2.y * 6.28) + 0.015 * sin(tau * 13.0 + h.z * 6.28);
+    float yc = -0.15 + 1.3 * Y;
+    float r = lerp(rMin, rMax, h2.z);
+    float xc = (col - seed * 7.1 + 0.5 + (h.z - 0.5) * 0.5) * colW;
+    xc += sin(yc * 9.0 + h.y * 6.28) * colW * 0.05;
+    float trailLen = lerp(0.32, 0.62, h2.y);
+    float behind = yc - p.y;                           // > 0 above the drop (it came from there)
+    if (behind > 0.0 && behind < trailLen) {
+        float fade = 1.0 - smoothstep(0.0, trailLen, behind);
+        float wob = sin(p.y * 37.0 + h.x * 20.0) * 0.0012 + sin(p.y * 83.0 + h2.x * 9.0) * 0.0007;
+        float w = r * (0.16 + 0.12 * fade) * (0.8 + 0.4 * LNoise3(float3(p.y * 60.0, col, 2.0)));
+        float dx = p.x - xc - wob;
+        float ln = 1.0 - smoothstep(w * 0.5, w + aa, abs(dx));
+        float lm = ln * (0.25 + 0.75 * fade);
+        off.x += -dx * lm * 0.9;
+        mask = max(mask, 0.14 * lm);
+        shine = max(shine, 0.05 * lm * step(0.0, -dx));
+        // beads the drop leaves behind, spaced along the trail
+        float st = 0.05;
+        float sy = p.y / st;
+        float sc = floor(sy);
+        float3 hb = LHash33(float3(col, sc, seed + 21.0));
+        if (hb.x < 0.45 * fade + 0.05) {
+            float2 cb = float2(xc + (hb.y - 0.5) * r * 0.9, (sc + 0.3 + 0.4 * hb.z) * st);
+            float rb = r * (0.22 + 0.3 * hb.y) * smoothstep(0.0, 0.35, fade + 0.15);
+            LLensBead(p, cb, rb, 1.0, aa, off, mask, shine);
+        }
+    }
+    // the drop itself: heavier at the bottom of its run, a little tall
+    float grow = smoothstep(0.0, 0.06, tau) * (1.0 - smoothstep(0.92, 1.0, tau));
+    LLensBead(p, float2(xc, yc), r * grow, 0.78, aa, off, mask, shine);
+}
+
 /// Refracted sample position for drops on the lens. mask: 0 outside a drop, up to 1 at its rim (for shading).
 float2 LLensUV(float2 uv, ConstantBuffer<FrameConstants> frame, float aspect, float t, out float mask, out float shine) {
     mask = 0.0; shine = 0.0;
@@ -150,36 +235,17 @@ float2 LLensUV(float2 uv, ConstantBuffer<FrameConstants> frame, float aspect, fl
     // weatherA.w: wetness left by water (anywhere); weatherB.z: rain film, which only gathers when looking up at the sky
     float wet = max(frame.weatherA.w, frame.weatherB.z * smoothstep(-0.1, 0.4, frame.camForward.y));
     if (wet < 0.01 || frame.frameMeta.z > 0.5) return uv;
-    float2 p = float2(uv.x * aspect, uv.y);
+    float2 p = float2(uv.x * aspect, uv.y);                      // screen-height units: a drop has the same size at any resolution
+    float aa = 1.6 * g_comp.invH;
+    float w = saturate(wet * 1.15);
     float2 off = 0.0;
-    [unroll]
-    for (int L = 0; L < 2; L++) {
-        float scale = L == 0 ? 6.5 : 11.5;
-        float2 g = p * scale + float2(float(L) * 17.3, float(L) * 5.1);
-        float2 cell = floor(g);
-        float2 f = frac(g);
-        float3 h = LHash33(float3(cell, 9.0 + float(L)));
-        if (h.x > wet * (L == 0 ? 0.55 : 0.8)) continue;       // more drops as the lens gets wetter
-        float rad = (0.17 + 0.17 * h.y) * (0.7 + 0.5 * wet);
-        // slow slide down the cell, then a new drop appears at the top: stop-and-go
-        float cyc = frac(t * (0.025 + 0.03 * h.z) + h.y * 5.0);
-        float go = smoothstep(0.0, 0.6, cyc);
-        float cy = lerp(0.18 + rad, 0.82 - rad, go * go * (3.0 - 2.0 * go));
-        float2 c = float2(0.5 + (h.y - 0.5) * 0.3, cy);
-        float2 d2 = (f - c) * float2(1.0, 0.85);
-        float dd = length(d2);
-        float life = smoothstep(0.0, 0.1, cyc) * (1.0 - smoothstep(0.88, 1.0, cyc));
-        if (dd < rad) {
-            float k = 1.0 - dd / rad;
-            // the drop is a small lens: the image inside is magnified and flipped
-            off += (c - f) * (1.7 * k) / scale / float2(aspect, 1.0) * life;
-            mask = max(mask, life * pow(1.0 - k, 3.0));
-            shine = max(shine, life * smoothstep(0.5, 0.95, dot(normalize(d2 + 1e-4), normalize(float2(-0.5, -0.8)))) * smoothstep(0.55, 0.9, dd / rad));
-        } else if (f.y < c.y - rad * 0.5 && abs(f.x - c.x) < 0.025 && go > 0.05 && life > 0.0) {
-            mask = max(mask, 0.12 * life);   // the wet trail above a sliding drop
-        }
-    }
-    return uv + off;
+    // fine mist, medium beads, a few large ones, and the runners
+    LLensStatic(p, 0.020, 0.0022, 0.0058, 0.55 * w, 0.030, 1.0, 0.31, t, aa, off, mask, shine);
+    LLensStatic(p, 0.085, 0.011, 0.024, 0.38 * w, 0.020, 2.0, -0.52, t, aa, off, mask, shine);
+    LLensStatic(p, 0.190, 0.026, 0.056, 0.22 * w, 0.014, 3.0, 0.83, t, aa, off, mask, shine);
+    LLensRunners(p, 0.115, 0.010, 0.019, 0.55 * w, 0.030, 4.0, t, aa, off, mask, shine);
+    LLensRunners(p, 0.185, 0.017, 0.032, 0.38 * w, 0.020, 5.0, t, aa, off, mask, shine);
+    return uv + off / float2(aspect, 1.0);
 #else
     return uv;
 #endif

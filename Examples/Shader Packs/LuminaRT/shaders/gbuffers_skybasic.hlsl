@@ -58,12 +58,8 @@ bool CelestialLocal(float3 dir, float3 c, float halfSize, out float2 l) {
 
 [RootSignature(RC_ROOTSIG)]
 float4 SkyPS(VSOut i) : SV_Target0 {
-    float tanHalfFov = g_sky.camForward.w;
-    float aspect = g_sky.camRight.w;
     ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_sky.frameIdx];
-    float3 vv = float3(i.ndc.x * aspect * tanHalfFov, i.ndc.y * tanHalfFov, -1.0);
-    float3 w = float3(dot(frame.distortInv0.xyz, vv), dot(frame.distortInv1.xyz, vv), dot(frame.distortInv2.xyz, vv));
-    float3 dir = normalize(g_sky.camRight.xyz * w.x + g_sky.camUp.xyz * w.y - g_sky.camForward.xyz * w.z);
+    float3 dir = LViewDir(frame, i.ndc);
     float rain = frame.sun.w;
     uint dim = LDimension(frame);
 

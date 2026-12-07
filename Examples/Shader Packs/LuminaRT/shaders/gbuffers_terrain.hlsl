@@ -352,11 +352,14 @@ float3 ReliefNormal(float3 N, float2 uv, uint layer, float strength, out float c
     float avg = max(0.02, (hl + hr + hd + hu + hc) * 0.2);
     float2 g = float2(hr - hl, hu - hd) * 0.5 / avg;   // relative gradient: independent of how bright the texel is
     cavity = saturate((hc - 0.25 * (hl + hr + hd + hu)) / avg);
+    // World directions of increasing texture u (T) and v (B = downhill in the texture, i.e. world -Y on the sides) for each face, as the vertex
+    // stage lays the quads out (kAxisU / kMirrorU / kFlipU / kFlipV). Getting a sign wrong here mirrors the relief on that one face, so bumps
+    // read as dents and the light seems to come from a different side on e.g. the +Z faces than on the -Z faces.
     float3 T, B;
     float3 an = abs(N);
-    if (an.y > 0.5) { T = float3(1, 0, 0); B = float3(0, 0, 1); }
-    else if (an.x > 0.5) { T = float3(0, 0, 1); B = float3(0, 1, 0); }
-    else { T = float3(1, 0, 0); B = float3(0, 1, 0); }
+    if (an.y > 0.5)      { T = float3(1, 0, 0); B = float3(0, 0, N.y > 0.0 ? 1.0 : -1.0); }
+    else if (an.x > 0.5) { T = float3(0, 0, N.x > 0.0 ? -1.0 : 1.0); B = float3(0, -1, 0); }
+    else                 { T = float3(N.z > 0.0 ? 1.0 : -1.0, 0, 0); B = float3(0, -1, 0); }
     g = clamp(g, -1.2, 1.2);
     return normalize(N - (T * g.x + B * g.y) * strength * 0.15);
 }
@@ -537,7 +540,7 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     bool leafCard = (i.flags & FLAG_LEAFCARD) != 0u;
     bool card = bladeCard || leafCard;
     if (bladeCard) mat = MAT_GRASS;
-    bool clump = (mat == MAT_LEAVES) && i.dist < 64.0 && LEAF_CLUMPS && !card;
+    bool clump = (mat == MAT_LEAVES) && i.dist < 40.0 && LEAF_CLUMPS && !card;   // beyond this the canopy is a filtered, solid surface: per-texel / per-card alpha tests there only sparkle while the camera moves
     // Far canopy: individual cubes must not show. Per-block tint, vertex AO and shadows fade into smooth canopy-level values with distance.
     float farLeaf = (mat == MAT_LEAVES && !card) ? smoothstep(16.0, 56.0, i.dist) : 0.0;
     float4 c;
@@ -555,6 +558,15 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
         return gd;
     }
 #endif
+    if (!clump && mat == MAT_LEAVES && !card && lod == 0 && i.dist > 18.0) {
+        // Distant leaves: blend toward the mip-filtered texture (colour and coverage), so the alpha test stops flipping texels on and off as
+        // the camera moves. At the far end the filtered coverage is solid and the canopy reads as one mass.
+        Texture2DArray<float4> lt = ResourceDescriptorHeap[g_root.blockTextures];
+        float lw = smoothstep(18.0, 44.0, i.dist);
+        float4 lf = lt.SampleLevel(g_linearClamp, i.uvw, lerp(0.0, 3.0, lw));
+        c.rgb = lerp(c.rgb, (lf.rgb / max(lf.a, 0.25)) * i.tint, lw);   // un-premultiply: transparent texels carry no colour
+        c.a = lerp(c.a, saturate(lf.a * 1.7), lw);
+    }
     if (!clump && c.a < 0.5) discard;
     float3 albedo = max(c.rgb, 0.0);
 

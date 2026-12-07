@@ -205,6 +205,8 @@ float4 WaterColor(VSOut i) {
     float skyVis = skyL * skyL;
     bool topFace = n.y > 0.7;
     bool sideFace = abs(n.y) < 0.5;
+    // a wall's vertex light is sampled in the (often solid, unlit) block beside it, which made thin-sheet edges and pool walls near black
+    if (sideFace && skyL < 0.6) skyVis = lerp(skyVis, 0.45, 0.8);
 
     uint mat = LMaterial(frame, uint(i.uvw.z + 0.5));
     if (mat != MAT_WATER) return GlassColor(i, c, frame, key, V, skyVis);
@@ -286,9 +288,11 @@ float4 WaterColor(VSOut i) {
         float u = dot(i.worldPos.xz, tang);
         float a = LNoise3(float3(u * 3.2, i.worldPos.y * 0.8 + t * 5.5, 1.7));
         float b = LNoise3(float3(u * 7.5 + 4.0, i.worldPos.y * 1.5 + t * 7.4, 5.1));
-        fallFoam = smoothstep(0.55, 0.92, saturate(a * 0.65 + b * 0.5 - 0.12));
-        n = normalize(n + float3(tang.x, 0.0, tang.y) * (b - 0.5) * 0.5);
-        roughSlope = max(roughSlope, 0.10);
+        // The wall of a pool or a lake edge is mostly still water: only a faint, slow shimmer; a real waterfall column reads through its
+        // brighter, faster streaks (they sit higher in the noise), not through a white curtain on every wall.
+        fallFoam = smoothstep(0.66, 0.97, saturate(a * 0.65 + b * 0.5 - 0.12)) * 0.40;
+        n = normalize(n + float3(tang.x, 0.0, tang.y) * (b - 0.5) * 0.16);
+        roughSlope = max(roughSlope, 0.05);
     }
 #endif
 
@@ -301,20 +305,25 @@ float4 WaterColor(VSOut i) {
         float3 rd = refract(-V, n, 0.75);
         rd.y = min(rd.y, -0.08);
         rd = normalize(rd);
-        float3 o = i.relPos - float3(0.0, 0.12, 0.0);
+        // start just under the surface: flowing sheets of water are often shallower than 0.12 block, and a ray that starts inside the floor
+        // block finds nothing and the whole sheet would be treated as a bottomless (dark navy, opaque) pool
+        float3 o = i.relPos - float3(0.0, 0.02, 0.0);
         float acc = 0.0;
         [loop]
         for (int k = 0; k < 3; k++) {
             LRTHit h = LTraceClosest(frame, o, rd, 24.0, g_root.blockTextures);
             if (!h.hit) break;
             if (LMaterial(frame, h.layer) == MAT_WATER) { o += rd * (h.t + 0.02); acc += h.t + 0.02; continue; }
-            depthBelow = (acc + h.t) * (-rd.y) + 0.12;   // vertical depth
+            depthBelow = (acc + h.t) * (-rd.y) + 0.02;   // vertical depth
             floorAlb = h.albedo;
             sawFloor = true;
             break;
         }
     }
 #endif
+
+    // A wall is a thin veil in front of the water body: it does not get the abyss of a deep top face
+    if (sideFace) { depthBelow = 2.0; floorAlb = 0.0; sawFloor = false; }
 
     float ringGlow = 0.0;
     if (topFace) {
@@ -381,6 +390,11 @@ float4 WaterColor(VSOut i) {
     float backlit = pow(saturate(dot(-V, key.dir) * 0.5 + 0.5), 4.0) * saturate(roughSlope * 2.0) * saturate(key.dir.y * 3.0);
     body += tintC * float3(0.2, 0.9, 0.7) * key.color * backlit * 0.12 * skyVis;
 
+    if (sideFace) {
+        // lit, translucent water seen from the side (a pool wall, the face of a lake above a shore): sky-tinted body, no dark navy slab
+        float3 tintN = tintC / max(max(tintC.r, tintC.g), max(tintC.b, 1e-3));   // the hue of the biome water without its (very dark) value
+        body = lerp(float3(0.38, 0.78, 0.92), tintN * 0.9, 0.35) * (skyIn * 0.95 + 0.012) + deepCol * 0.25;
+    }
     float reflGlow = ringGlow;
     float reflW = saturate(fresnel * 1.15) * lerp(0.35, 1.0, skyVis);
     float3 lit = lerp(body, refl, reflW) + glitter;
@@ -390,16 +404,17 @@ float4 WaterColor(VSOut i) {
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5)
         lit = LApplyFog(lit, dist, normalize(i.relPos), frame, vanillaFog);
 
-    float foam = sawFloor ? smoothstep(0.55, 0.05, depthBelow) * (0.55 + 0.45 * LNoise3(float3(i.worldPos.xz * 2.6, t * 0.6))) : 0.0;
+    float foam = sawFloor ? smoothstep(0.30, 0.02, depthBelow) * (0.55 + 0.45 * LNoise3(float3(i.worldPos.xz * 2.6, t * 0.6))) : 0.0;
     foam = max(foam, fallFoam * 0.8);
     float3 foamCol = (float3(0.9, 0.93, 0.95) * skyIn * 1.4 + key.color * 0.5 * skyVis) * 0.9;
-    lit = lerp(lit, foamCol, saturate(foam) * 0.65);
+    lit = lerp(lit, foamCol, saturate(foam) * 0.30);
 
     // Opacity: 1 - exp(-sigma * depth), never below a faint veil, so big lakes and oceans read as solid water and shallows stay see-through
     float opaq = 1.0 - exp(-depthBelow * sigmaA);
     float alpha = max(opaq, lerp(0.22, 0.10, saturate(float(WATER_CLARITY))));
     alpha = lerp(alpha, 0.97, saturate(fresnel * 1.3));
     alpha = max(alpha, saturate(foam) * 0.85);
+    if (sideFace) alpha = max(lerp(0.50, 0.90, saturate(fresnel * 1.4)), saturate(foam) * 0.8);
 #if WATER_CAUSTICS
     // sunlit caustics on the shallow floor: added back through the translucent surface (divided by alpha so they survive blending)
     if (sawFloor && topFace) {

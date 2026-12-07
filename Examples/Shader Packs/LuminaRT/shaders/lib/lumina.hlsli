@@ -47,9 +47,10 @@ float LLuma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 float LHash11(float n) { return frac(sin(n * 127.1) * 43758.5453); }
 float LHash21(float2 p) {
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
+    // (the old two-multiply hash left straight lines of correlated values along the lattice, which showed as sheared blocks in the clouds)
+    float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
 }
 float3 LHash33(float3 p) {
     p = frac(p * float3(0.1031, 0.1030, 0.0973));
@@ -62,6 +63,15 @@ float LIGN(float2 px, float frameIdx) {
 }
 
 uint LDimension(ConstantBuffer<FrameConstants> frame) { return (uint)(frame.frameMeta.y + 0.5); }
+
+/// World-space view direction through a full-screen-pass pixel (`ndc`: -1..1, y up). Built from the inverse of the frame's own view-projection,
+/// which carries the sub-pixel jitter (DLSS Ray Reconstruction) and the nausea / portal warp, so the sky and clouds are sampled at exactly the
+/// positions the jittered terrain depth is: a temporal denoiser then sees one consistently jittered image instead of a steady sky under
+/// a shaking world.
+float3 LViewDir(ConstantBuffer<FrameConstants> frame, float2 ndc) {
+    float4 w = mul(frame.invViewProj, float4(ndc, 0.5, 1.0));
+    return normalize(w.xyz / w.w);
+}
 
 // MARK: - Atmosphere
 

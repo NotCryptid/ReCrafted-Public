@@ -38,11 +38,7 @@ VSOut CloudsVS(uint vid : SV_VertexID) {
     return o;
 }
 
-float Hash21(float2 p) {
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
-}
+float Hash21(float2 p) { return LHash21(p); }
 
 float Noise2D(float2 p) {
     float2 i = floor(p);
@@ -75,7 +71,7 @@ float HG(float c, float g) {
 #endif
 
 /// Cumulus density: coverage mask x billowy 3D base, eroded by finer 3D detail near the edges.
-float CloudShape(float3 pos, float bottom, float thickness, float t, float thr, bool detail, out float hN) {
+float CloudShape(float3 pos, float bottom, float thickness, float t, float thr, float detail, out float hN) {
     hN = saturate((pos.y - bottom) / thickness);
     float3 p = float3(pos.x + t * 1.4, pos.y, pos.z + t * 0.5);
     // bands stretched along the wind: they converge on the horizon, so at sunrise and sunset they radiate from the sun like crepuscular streaks
@@ -86,21 +82,20 @@ float CloudShape(float3 pos, float bottom, float thickness, float t, float thr, 
     float top = lerp(0.55, 1.0, saturate(cover * 1.6 - 0.2));
     float profile = smoothstep(0.0, 0.10, hN) * smoothstep(top, top * 0.45, hN);
     float d = lerp(base, cover, 0.40) - thr;
-    if (d > -0.02 && detail) {
+    if (d > -0.02 && detail > 0.01) {
         float3 e = p * 0.030 + float3(0.0, t * 0.01, 0.0);
         float er = LNoise3(e) * 0.55 + LNoise3(e * 2.7 + 3.0) * 0.30 + LNoise3(e * 6.3) * 0.15;
-        d -= er * 0.26 * (1.0 - 0.5 * hN) * saturate(1.0 - d * 3.0);
+        d -= er * 0.26 * detail * (1.0 - 0.5 * hN) * saturate(1.0 - d * 3.0);
     }
-    return saturate(d * 2.6) * profile;
+    float dens = saturate(d * 2.2);
+    return dens * dens * (3.0 - 2.0 * dens) * profile;   // smooth shoulder: no hard cut-out edge for the march to stair-step on
 }
 
 [RootSignature(RC_ROOTSIG)]
 CloudOut CloudsPS(VSOut i) {
     float tanHalfFov = g_cloud.camForward.w;
     ConstantBuffer<FrameConstants> frame = ResourceDescriptorHeap[g_cloud.frameIdx];
-    float3 vv = float3(i.ndc.x * g_cloud.camRight.w * tanHalfFov, i.ndc.y * tanHalfFov, -1.0);
-    float3 wv = float3(dot(frame.distortInv0.xyz, vv), dot(frame.distortInv1.xyz, vv), dot(frame.distortInv2.xyz, vv));
-    float3 dir = normalize(g_cloud.camRight.xyz * wv.x + g_cloud.camUp.xyz * wv.y - g_cloud.camForward.xyz * wv.z);
+    float3 dir = LViewDir(frame, i.ndc);
 
     float3 o = g_cloud.origin.xyz;
     float rainL = LRainLevel(frame);
@@ -118,22 +113,27 @@ CloudOut CloudsPS(VSOut i) {
     bool slab = t0 < t1;
 
 #if VOLUMETRIC_CLOUDS
-    int steps = (CLOUD_QUALITY <= 1) ? 8 : (CLOUD_QUALITY == 2 ? 14 : 24);
+    int baseSteps = (CLOUD_QUALITY <= 1) ? 10 : (CLOUD_QUALITY == 2 ? 14 : 22);
+    int maxSteps = (CLOUD_QUALITY <= 1) ? 20 : (CLOUD_QUALITY == 2 ? 28 : 44);
     int lsteps = (CLOUD_QUALITY <= 2) ? 2 : 3;
-    bool detail = CLOUD_QUALITY >= 2;
+    bool detailOn = CLOUD_QUALITY >= 2;
 #else
-    int steps = 6; int lsteps = 2; bool detail = false;
+    int baseSteps = 8; int maxSteps = 12; int lsteps = 2; bool detailOn = false;
 #endif
+    // Rays that skim the deck cross hundreds of blocks of it: step count follows the slab length (a step never spans more than ~a third of
+    // the deck's thickness), otherwise those rays undersample and the cloud edges stair-step and speckle.
+    int steps = clamp(int(ceil((t1 - t0) / (thickness * 0.32))), baseSteps, maxSteps);
     LLight key = LKeyLight(frame);
     float3 sunDir = key.dir;
     float cosTheta = dot(dir, sunDir);
     float time = frame.fog.z;
-    float thr = 0.375 - rainL * 0.15 - thunder * 0.07;     // storms: much denser cover, thunderheads denser still
+    float thr = 0.50 - rainL * 0.15 - thunder * 0.07;     // storms: much denser cover, thunderheads denser still
 
     float jitter = LIGN(i.pos.xy, frame.prevCamDelta.w);
     float transmittance = 1.0;
     float3 accum = 0.0;
     float firstHitT = -1.0;
+    float hitW = 0.0, hitT = 0.0;
 
     float3 sunCol = key.color;
     float3 skyTop = LSky(float3(0, 1, 0), frame, 4, 2) * 1.5;
@@ -152,9 +152,9 @@ CloudOut CloudsPS(VSOut i) {
             float t = t0 + (float(s) + jitter) * dt;
             float3 pos = o + dir * t;
             float hN;
-            float density = CloudShape(pos, bottom, thickness, time, thr, detail, hN);
+            float detailW = detailOn ? 1.0 - smoothstep(380.0, 900.0, t) : 0.0;   // fine erosion would only alias in the distance
+            float density = CloudShape(pos, bottom, thickness, time, thr, detailW, hN);
             if (density > 0.012) {
-                if (firstHitT < 0.0) firstHitT = t;
                 // optical depth toward the light, geometric step sizes
                 float od = 0.0;
                 float lstep = thickness * 0.14;
@@ -163,7 +163,7 @@ CloudOut CloudsPS(VSOut i) {
                     if (k > lsteps) break;
                     float hh;
                     float3 lp = pos + sunDir * (lstep * float(k) * float(k) * 0.6);
-                    od += CloudShape(lp, bottom, thickness, time, thr, false, hh) * lstep * float(k) * 0.9;
+                    od += CloudShape(lp, bottom, thickness, time, thr, 0.0, hh) * lstep * float(k) * 0.9;
                 }
                 // multi-scatter approximation: successive octaves scatter less light, absorb less and lose their phase focus
                 float sunTerm = 0.0;
@@ -183,11 +183,15 @@ CloudOut CloudsPS(VSOut i) {
                 if (flash > 0.01) col += float3(0.70, 0.80, 1.0) * flash * 7.0 * exp(-length(pos - flashPos) / 320.0) * (0.35 + 0.65 * saturate(density * 3.0));   // lightning inside the cloud
                 float stepAlpha = 1.0 - exp(-density * dt * 0.05);
                 accum += transmittance * col * stepAlpha;
+                float wHit = transmittance * stepAlpha;   // depth = opacity-weighted mean distance: steady, unlike the first sample that crosses a threshold
+                hitW += wHit; hitT += wHit * t;
                 transmittance *= 1.0 - stepAlpha;
                 if (transmittance < 0.03) break;
             }
         }
     }
+
+    if (hitW > 1e-4) firstHitT = hitT / hitW;
 
     // High cirrus / altocumulus sheet: stretched streaks lit from beneath, behind the cumulus deck
     float cirrusAlpha = 0.0;
