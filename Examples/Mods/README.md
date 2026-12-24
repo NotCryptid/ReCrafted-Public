@@ -2,10 +2,18 @@
 
 Copy a folder into your `mods` folder, or package it with `node SDK/bin/recrafted-mod.mjs pack <folder>` from the top of this repository.
 
+`homes`, `timber` and the [mod template](../../Templates/Mods/ReCrafted-Mod-Template) split their scripts by side:
+
+```
+Server/main.js    the world and players (singleplayer and a LAN host)
+Client/main.js    HUD, keys and settings (each player's own window)
+Common/           files both sides import
+```
+
 | Mod | Shows | Needs |
 | --- | --- | --- |
-| `homes` | commands, saved data, teleporting | |
-| `timber` | reacting to mining, changing blocks, dropping items | |
+| `homes` | client and server scripts talking: commands, a key, a HUD line, a setting, saved data | |
+| `timber` | reacting to mining and changing blocks on the server, with an on/off key on the client | |
 | `gold_rush` | a custom game with options, a scoreboard and a HUD | |
 | `crystal_world` | biomes, ores, structures and a world type with its own terrain | a build with worldgen support |
 | `oneblock` | a custom game in a void world, where mined blocks are replaced | a build with void world support |

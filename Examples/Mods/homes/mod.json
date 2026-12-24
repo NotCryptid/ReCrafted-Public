@@ -1,9 +1,14 @@
 {
   "modID": "com.example.homes",
   "name": "Homes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
-  "description": "/sethome and /home, remembered per world.",
-  "main.server": "server.js",
-  "permissions": ["commands", "player.write"]
+  "description": "/sethome and /home, with a key to go home and a HUD line showing where it is.",
+  "permissions": [
+    "network",
+    "commands",
+    "player.write"
+  ],
+  "main.server": "Server/main.js",
+  "main.client": "Client/main.js"
 }

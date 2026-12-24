@@ -1,9 +1,13 @@
 {
   "modID": "com.example.timber",
   "name": "Timber",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
-  "description": "Mine one log and the whole trunk above it comes down.",
-  "main.server": "server.js",
-  "permissions": ["world.write"]
+  "description": "Mine one log and the whole trunk above it comes down. A key turns it off for you.",
+  "permissions": [
+    "network",
+    "world.write"
+  ],
+  "main.server": "Server/main.js",
+  "main.client": "Client/main.js"
 }
