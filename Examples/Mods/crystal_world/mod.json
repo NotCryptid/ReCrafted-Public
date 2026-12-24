@@ -1,0 +1,92 @@
+{
+  "modID": "com.recrafted.crystal_world",
+  "name": "Crystal World",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Example worldgen: a biome, an ore and two structures for regular worlds, and a world type with its own terrain.",
+  "permissions": ["worldgen"],
+  "worldgen": {
+    "biomes": [
+      {
+        "id": "crystal_world:crystal_forest",
+        "like": "forest",
+        "replaces": ["forest", "plains"],
+        "coverage": 0.3,
+        "size": 192,
+        "colors": { "grass": "#7fd4c1", "foliage": "#9a7fe0", "water": "#4fe0d0", "sky": "#b9a6ff" },
+        "surface": { "top": "moss_block", "under": "calcite", "depth": 2 },
+        "plants": [{ "block": "short_grass", "chance": 0.12 }, { "block": "allium", "chance": 0.03 }]
+      },
+      {
+        "id": "crystal_world:ash_flats",
+        "like": "desert",
+        "colors": { "sky": "#8a8f99", "fog": "#9a9ea6" },
+        "surface": { "top": "gravel", "under": "basalt", "depth": 4 },
+        "plants": [{ "block": "dead_bush", "chance": 0.02 }],
+        "height": 66,
+        "variation": 6
+      }
+    ],
+    "ores": [
+      {
+        "id": "crystal_world:amethyst_veins",
+        "block": "amethyst_block",
+        "size": 10,
+        "veinsPerChunk": 6,
+        "minY": -32,
+        "maxY": 48,
+        "distribution": "triangle"
+      }
+    ],
+    "structures": [
+      {
+        "id": "crystal_world:spire",
+        "biomes": ["crystal_world:crystal_forest"],
+        "spacing": 6,
+        "separation": 2,
+        "offsetY": -1,
+        "clear": false,
+        "blocks": {
+          "build": [
+            "0 0 0 2 1 2 calcite",
+            "1 1 1 1 6 1 amethyst_block",
+            "1 7 1 sea_lantern"
+          ]
+        }
+      },
+      {
+        "id": "crystal_world:buried_vault",
+        "placement": "underground",
+        "minY": -20,
+        "maxY": 30,
+        "spacing": 16,
+        "separation": 6,
+        "blocks": {
+          "build": [
+            "0 0 0 6 4 6 deepslate_bricks",
+            "1 1 1 5 3 5 air",
+            "3 1 3 amethyst_block",
+            "3 2 3 lantern"
+          ]
+        }
+      }
+    ]
+  },
+  "worldTypes": [
+    {
+      "base": "default",
+      "id": "crystal_isles",
+      "name": "Crystal Isles",
+      "description": "Floating islands of crystal forest and ash.",
+      "icon": "amethyst_block",
+      "generator": {
+        "shape": "islands",
+        "height": 90,
+        "variation": 16,
+        "scale": 96,
+        "biomes": ["crystal_world:crystal_forest", "crystal_world:ash_flats", "plains"],
+        "biomeSize": 160
+      }
+    }
+  ]
+}

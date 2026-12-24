@@ -1,0 +1,24 @@
+{
+  "modID": "com.recrafted.skyblock",
+  "name": "Skyblock",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Example custom game: a small island over the void with a tree and a starter chest.",
+  "main.server": "server.js",
+  "permissions": ["world.write", "player.write"],
+  "onlyInGames": true,
+  "games": [
+    {
+      "id": "skyblock",
+      "name": "Skyblock",
+      "description": "One island, one tree, one chest.",
+      "icon": "oak_sapling",
+      "entryFunction": "skyblock",
+      "gameModes": ["survival", "creative"],
+      "worldTypes": [
+        { "base": "superflat", "id": "void", "name": "Void", "layers": ["air"], "structures": false, "customize": false, "nether": "void" }
+      ],
+      "world": { "structures": false, "locked": ["worldType", "structures"] }
+    }
+  ]
+}

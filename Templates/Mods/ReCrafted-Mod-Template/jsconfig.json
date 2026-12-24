@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "checkJs": true },
+  "include": ["**/*.js", "types/recrafted.d.ts"]
+}

@@ -1,0 +1,17 @@
+{
+  "title": "Golden Hour",
+  "mainScreen": "main",
+  "defaults": { "WARMTH": 0.8, "SATURATION": 1.15, "VIGNETTE": 0.5, "INK_OUTLINES": false },
+  "screens": {
+    "main": {
+      "title": "Golden Hour",
+      "columns": 1,
+      "controls": [
+        { "id": "WARMTH", "type": "slider", "label": "Warmth", "min": 0, "max": 1, "step": 0.05 },
+        { "id": "SATURATION", "type": "slider", "label": "Saturation", "min": 0.5, "max": 1.6, "step": 0.05 },
+        { "id": "VIGNETTE", "type": "slider", "label": "Vignette", "min": 0, "max": 1, "step": 0.05 },
+        { "id": "INK_OUTLINES", "type": "toggle", "label": "Ink outlines" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "modID": "com.example.my_mod",
+  "name": "My Mod",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "What your mod does.",
+  "main.server": "Server/main.js",
+  "main.client": "Client/main.js",
+  "permissions": ["commands", "player.write"]
+}

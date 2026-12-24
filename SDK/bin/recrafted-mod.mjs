@@ -1,0 +1,559 @@
+#!/usr/bin/env node
+// Zero-dependency Re:Crafted Mod SDK CLI (macOS, Windows, Linux).
+// Usage:
+//   recrafted-mod init <mod-id> [dir]       Scaffold a new QuickJS-ng mod project (my-mod -> com.example.my_mod)
+//   recrafted-mod pack [dir] [-o out.rcmod] Package a mod directory into a .rcmod archive
+//   recrafted-mod install [dir-or-rcmod]    Install a mod into Re:Crafted's mods folder
+//   recrafted-mod mods-dir                  Print Re:Crafted's mods directory for this OS
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const sdkRoot = path.resolve(__dirname, "..");
+
+function defaultModsDir() {
+  if (process.env.RECRAFTED_CONFIG) {
+    return path.join(process.env.RECRAFTED_CONFIG, "mods");
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "ReCrafted", "mods");
+  }
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, ".ReCrafted", "mods");
+  }
+  return path.join(os.homedir(), ".config", ".ReCrafted", "mods");
+}
+
+// Mirrors Sources/RCModAPI/Manifest.swift. Keep in sync.
+const SUPPORTED_API_VERSION = 1;
+const PERMISSIONS = new Set([
+  "world.write", "player.write", "structures", "render", "registries", "commands", "network", "worldgen", "events",
+]);
+
+function isValidModID(id) {
+  if (typeof id !== "string") return false;
+  const parts = id.split(".");
+  return parts.length >= 2 && parts.every((p) => p.length > 0) && /^[a-z0-9._]+$/.test(id);
+}
+
+/// "my-mod" -> "com.example.my_mod"; valid reverse-DNS ids pass through unchanged.
+function deriveModID(raw) {
+  if (isValidModID(raw)) return raw;
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9._]+/g, "_")
+    .split(".")
+    .map((seg) => seg.replace(/^_+|_+$/g, ""))
+    .filter((seg) => seg.length > 0)
+    .join(".");
+  if (!cleaned) return null;
+  const id = cleaned.includes(".") ? cleaned : `com.example.${cleaned}`;
+  return isValidModID(id) ? id : null;
+}
+
+const BASE_MODES = ["survival", "hardcore", "creative", "adventure", "spectator"];
+const BASE_TYPES = ["default", "superflat", "large_biomes", "amplified", "single_biome", "flat_all_dimensions", "caves", "floating_islands", "debug", "demo_hills"];
+const BIOME_TYPES = ["superflat", "single_biome", "caves", "floating_islands"];
+const LOCKABLE = ["gameMode", "worldType", "difficulty", "allowCommands", "seed", "structures", "bonusChest", "borderSize", "gameRules"];
+const GAME_OPTION_TYPES = ["toggle", "slider", "number", "choice", "text", "header"];
+
+/// Problems with an icon. Mirrors Sources/RCModAPI/ModIcon.swift.
+function validateIcon(icon, at, limit, dir, errs) {
+  if (icon === undefined || icon === null) return;
+  const file = (p) => {
+    const norm = String(p).replace(/\\/g, "/");
+    if (norm.split("/").includes("..") || norm.startsWith("/") || norm.includes(":")) errs.push(`${at} must name a file inside the mod, got '${p}'`);
+    else if (dir && !fs.existsSync(path.join(dir, norm))) errs.push(`${at}: '${p}' does not exist`);
+  };
+  if (typeof icon === "string") { if (/\.(png|nbt)$/i.test(icon)) file(icon); else if (!icon) errs.push(`${at} is empty`); return; }
+  if (typeof icon !== "object" || Array.isArray(icon)) { errs.push(`${at} must be an item id, a .png or .nbt path, or an object`); return; }
+  if (icon.turn !== undefined && ![0, 1, 2, 3].includes(icon.turn)) errs.push(`${at}.turn must be 0, 1, 2 or 3`);
+  if (icon.image !== undefined) { if (/\.png$/i.test(icon.image)) file(icon.image); else errs.push(`${at}.image must be a .png file`); return; }
+  if (icon.structure !== undefined) { if (/\.nbt$/i.test(icon.structure)) file(icon.structure); else errs.push(`${at}.structure must be a .nbt file`); return; }
+  if (Array.isArray(icon.layers)) {
+    const key = icon.key ?? {};
+    if (icon.layers.length > limit) errs.push(`${at} has ${icon.layers.length} layers; the limit here is ${limit}`);
+    icon.layers.forEach((rows, y) => {
+      if (!Array.isArray(rows) || rows.length > limit) return errs.push(`${at}.layers[${y}] must be a list of at most ${limit} rows`);
+      rows.forEach((row, z) => {
+        if (typeof row !== "string" || [...row].length > limit) return errs.push(`${at}.layers[${y}][${z}] must be a string of at most ${limit} characters`);
+        for (const c of row) if (c !== " " && c !== "." && typeof key[c] !== "string") { errs.push(`${at}.layers[${y}][${z}] uses '${c}', which key does not name`); break; }
+      });
+    });
+    return;
+  }
+  if (Array.isArray(icon.build)) {
+    icon.build.forEach((step, i) => {
+      const parts = String(step).split(" ").filter(Boolean), nums = parts.slice(0, -1).map(Number);
+      if ((nums.length !== 3 && nums.length !== 6) || !nums.every((n) => Number.isInteger(n) && n >= 0 && n < limit)) {
+        errs.push(`${at}.build[${i}] must be "x y z block" or "x y z x y z block" with coordinates from 0 to ${limit - 1}`);
+      }
+    });
+    return;
+  }
+  errs.push(`${at} needs image, structure, layers or build`);
+}
+
+const BIOME_COLORS = ["sky", "fog", "water", "waterFog", "grass", "foliage"];
+const TERRAIN_KEYS = ["shape", "height", "variation", "scale", "seaLevel", "stone", "fluid", "bedrock", "caves", "biomes", "biomeSize", "structures", "ores"];
+
+function checkKeys(o, keys, at, errs) {
+  if (o === null || typeof o !== "object" || Array.isArray(o)) { errs.push(`${at} must be an object`); return false; }
+  for (const k of Object.keys(o)) if (!keys.includes(k)) errs.push(`${at} has no setting '${k}'; known: ${keys.join(", ")}`);
+  return true;
+}
+function checkNumbers(o, ranges, at, errs) {
+  for (const [key, [lo, hi, fraction]] of Object.entries(ranges)) {
+    const v = o[key];
+    if (v !== undefined && v !== null && (typeof v !== "number" || v < lo || v > hi || (!fraction && !Number.isInteger(v)))) {
+      errs.push(`${at}.${key} must be ${fraction ? "a number" : "a whole number"} from ${lo} to ${hi}`);
+    }
+  }
+}
+
+/// Problems with `worldgen`. Mirrors Sources/RCModAPI/ModWorldgen.swift.
+function validateWorldgen(m, dir, errs) {
+  const w = m.worldgen;
+  if (w === undefined || !checkKeys(w, ["biomes", "ores", "structures"], "worldgen", errs)) return;
+  if (!(m.permissions ?? []).includes("worldgen")) errs.push('worldgen content needs the "worldgen" permission');
+  const own = [String(m.modID).split(".").pop(), m.modID];
+  const each = (key, keys, check) => {
+    if (w[key] === undefined) return;
+    if (!Array.isArray(w[key]) || w[key].length > 64) return errs.push(`worldgen.${key} must be a list of at most 64 entries`);
+    const seen = new Set();
+    w[key].forEach((e, i) => {
+      const at = `worldgen.${key}[${i}]`;
+      if (!checkKeys(e, keys, at, errs)) return;
+      const parts = String(e.id ?? "").split(":");
+      if (parts.length !== 2 || !own.includes(parts[0]) || !/^[a-z0-9_-]{1,64}$/.test(parts[1])) errs.push(`${at}.id must be "${own[0]}:name", got ${JSON.stringify(e.id)}`);
+      if (seen.has(e.id)) errs.push(`${at}.id '${e.id}' is already used`);
+      seen.add(e.id);
+      check(e, at);
+    });
+  };
+  each("biomes", ["id", "like", "replaces", "coverage", "size", "temperature", "downfall", "colors", "surface", "plants", "height", "variation"], (e, at) => {
+    checkNumbers(e, { coverage: [0, 1, true], size: [16, 4096], temperature: [-2, 2, true], downfall: [0, 1, true], height: [-32, 256], variation: [0, 128] }, at, errs);
+    if (e.colors !== undefined && checkKeys(e.colors, BIOME_COLORS, `${at}.colors`, errs)) {
+      for (const [k, v] of Object.entries(e.colors)) if (!/^#[0-9a-fA-F]{6}$/.test(v)) errs.push(`${at}.colors.${k} must be "#rrggbb"`);
+    }
+    if (e.surface !== undefined) checkKeys(e.surface, ["top", "under", "depth"], `${at}.surface`, errs);
+    (e.plants ?? []).forEach((p, k) => { if (!p?.block) errs.push(`${at}.plants[${k}]: missing 'block'`); });
+  });
+  each("ores", ["id", "block", "deepslateBlock", "size", "veinsPerChunk", "minY", "maxY", "distribution", "biomes", "replace", "regularWorlds"], (e, at) => {
+    if (typeof e.block !== "string" || !e.block) errs.push(`${at}.block must be a block id`);
+    checkNumbers(e, { size: [1, 64], veinsPerChunk: [1, 128], minY: [-2032, 2031], maxY: [-2032, 2031] }, at, errs);
+    if ((e.minY ?? -64) > (e.maxY ?? 64)) errs.push(`${at}.minY is above maxY`);
+    if (e.distribution !== undefined && !["uniform", "triangle"].includes(e.distribution)) errs.push(`${at}.distribution must be "uniform" or "triangle"`);
+  });
+  each("structures", ["id", "file", "blocks", "biomes", "spacing", "separation", "chance", "placement", "offsetY", "minY", "maxY", "clear", "regularWorlds"], (e, at) => {
+    if ((e.file === undefined) === (e.blocks === undefined)) errs.push(`${at} needs one of "file" or "blocks"`);
+    else if (e.file !== undefined) {
+      if (!/\.nbt$/i.test(e.file)) errs.push(`${at}.file must be a .nbt file`);
+      else validateIcon({ structure: e.file }, `${at}.file`, 48, dir, errs);
+    } else validateIcon(e.blocks, `${at}.blocks`, 48, dir, errs);
+    checkNumbers(e, { spacing: [1, 512], separation: [0, 511], chance: [0, 1, true], offsetY: [-64, 64], minY: [-2032, 2031], maxY: [-2032, 2031] }, at, errs);
+    const spacing = e.spacing ?? 24;
+    if ((e.separation ?? Math.min(8, spacing - 1)) >= spacing) errs.push(`${at}.separation must be less than spacing`);
+    if ((e.minY ?? -40) > (e.maxY ?? 40)) errs.push(`${at}.minY is above maxY`);
+    if (e.placement !== undefined && !["surface", "underground", "ocean_floor"].includes(e.placement)) errs.push(`${at}.placement must be "surface", "underground" or "ocean_floor"`);
+  });
+}
+
+/// Problems with a world type's `generator`.
+function validateTerrain(e, at, errs) {
+  for (const k of ["layers", "biome", "structures"]) if (e[k] !== undefined) errs.push(`${at}.${k} does not apply to a type with its own generator`);
+  const g = e.generator;
+  if (!checkKeys(g, TERRAIN_KEYS, `${at}.generator`, errs)) return;
+  if (g.shape !== undefined && !["hills", "flat", "islands"].includes(g.shape)) errs.push(`${at}.generator.shape must be "hills", "flat" or "islands"`);
+  checkNumbers(g, { height: [-32, 256], variation: [0, 128], scale: [16, 2048], seaLevel: [-64, 256], biomeSize: [16, 4096] }, `${at}.generator`, errs);
+}
+
+/// Problems with `games`, `gameModes` and `worldTypes`. Mirrors Sources/RCModAPI/ModGames.swift.
+function validateGames(m, dir, errs) {
+  const validID = (s) => typeof s === "string" && /^[a-z0-9_-]{1,64}$/.test(s);
+  const list = (owner, key, at) => {
+    if (owner[key] === undefined) return undefined;
+    if (!Array.isArray(owner[key])) { errs.push(`'${at}${key}' must be an array`); return []; }
+    return owner[key];
+  };
+  const options = (owner, at) => (list(owner, "options", `${at}.`) ?? []).forEach((o, k) => {
+    if (!GAME_OPTION_TYPES.includes(o?.type)) errs.push(`${at}.options[${k}].type must be one of ${GAME_OPTION_TYPES.join(", ")}`);
+    else if (o.type !== "header" && !o.id) errs.push(`${at}.options[${k}]: missing 'id'`);
+  });
+  const bases = new Map();   // world types of this mod -> the built-in behind them
+  const baseOf = (id) => bases.get(id) ?? id;
+  const customize = (c, at, base) => {
+    if (c === undefined || c === null || c === false) return;
+    const biome = BIOME_TYPES.includes(base);
+    if (c === true) { if (!biome) errs.push(`${at}: the ${base} base has nothing to customize; give it "options"`); return; }
+    if (typeof c !== "object" || Array.isArray(c)) { errs.push(`${at} must be true, false or an object`); return; }
+    if (c.layers && base !== "superflat") errs.push(`${at}.layers needs the superflat base`);
+    if (c.biome && !biome && !(Array.isArray(c.biome) && c.biome.length === 0)) errs.push(`${at}.biome needs one of these bases: ${BIOME_TYPES.join(", ")}`);
+    if (Array.isArray(c.biome) && !c.biome.every((b) => typeof b === "string" && b)) errs.push(`${at}.biome must be true or a list of biome ids`);
+    options(c, at);
+  };
+  const entry = (e, at, known, top, isType) => {
+    if (!top && typeof e === "string") { if (!known.has(e)) errs.push(`${at}: unknown id '${e}'`); return e; }
+    if (e === null || typeof e !== "object" || Array.isArray(e)) { errs.push(`${at} must be an object`); return undefined; }
+    if (!known.has(e.base)) errs.push(`${at}.base must be one of ${[...known].join(", ")}`);
+    if (top) for (const k of ["id", "name"]) if (!e[k]) errs.push(`${at}: missing '${k}'`);
+    if (e.id !== undefined && !validID(e.id)) errs.push(`${at}.id must be lowercase letters, digits, '_' or '-'`);
+    validateIcon(e.icon, `${at}.icon`, 2, dir, errs);
+    if (isType) {
+      if (e.nether !== undefined && e.nether !== null && !["void", "normal"].includes(e.nether)) errs.push(`${at}.nether must be "void" or "normal"`);
+      const generates = e.generator !== undefined && e.generator !== null;
+      if (generates) {
+        validateTerrain(e, at, errs);
+        if (!(m.permissions ?? []).includes("worldgen")) errs.push(`${at}.generator needs the "worldgen" permission`);
+      }
+      const base = generates ? "custom" : baseOf(e.base);
+      bases.set(e.id ?? e.base, base);
+      customize(e.customize, `${at}.customize`, base);
+    }
+    return e.id ?? e.base;
+  };
+  const known = { gameModes: new Set(BASE_MODES), worldTypes: new Set(BASE_TYPES) };
+  for (const key of ["gameModes", "worldTypes"]) {
+    (list(m, key, "") ?? []).forEach((e, i) => {
+      const id = entry(e, `${key}[${i}]`, known[key], true, key === "worldTypes");
+      if (id !== undefined && known[key].has(id)) errs.push(`${key}[${i}]: the id '${id}' is already used`);
+      known[key].add(id);
+    });
+  }
+  const ids = new Set();
+  (list(m, "games", "") ?? []).forEach((g, i) => {
+    const at = `games[${i}]`;
+    if (g === null || typeof g !== "object" || Array.isArray(g)) return errs.push(`${at} must be an object`);
+    if (!validID(g.id)) errs.push(`${at}.id must be lowercase letters, digits, '_' or '-'`);
+    if (typeof g.name !== "string" || !g.name) errs.push(`${at}: missing 'name'`);
+    if (ids.has(g.id)) errs.push(`duplicate game id '${g.id}'`);
+    ids.add(g.id);
+    validateIcon(g.icon, `${at}.icon`, 8, dir, errs);
+    for (const key of ["gameModes", "worldTypes"]) {
+      const all = list(g, key, `${at}.`);
+      if (all === undefined) continue;
+      if (all.length === 0) errs.push(`${at}.${key} needs at least one entry`);
+      const seen = new Set();
+      all.forEach((e, k) => {
+        const id = entry(e, `${at}.${key}[${k}]`, known[key], false, key === "worldTypes");
+        if (id !== undefined && seen.has(id)) errs.push(`${at}.${key} has two entries with the id '${id}'`);
+        seen.add(id);
+      });
+    }
+    const locked = g.world?.locked;
+    if (locked !== undefined && typeof locked !== "boolean" && !(Array.isArray(locked) && locked.every((l) => LOCKABLE.includes(l)))) {
+      errs.push(`${at}.world.locked takes true or a list of ${LOCKABLE.join(", ")}`);
+    }
+    options(g, at);
+  });
+}
+
+/// Returns a list of problems with a parsed mod.json (empty when valid), like ModManifest.init(json:).
+function validateManifest(m, dir) {
+  const errs = [];
+  if (m === null || typeof m !== "object" || Array.isArray(m)) return ["mod.json must be a JSON object"];
+  const nonEmpty = (v) => typeof v === "string" && v.length > 0;
+  if (!nonEmpty(m.modID)) errs.push("missing 'modID'");
+  else if (!isValidModID(m.modID)) errs.push(`modID must be reverse-DNS lowercase (e.g. com.example.my_mod), got '${m.modID}'`);
+  if (!nonEmpty(m.name)) errs.push("missing 'name'");
+  if (!nonEmpty(m.version)) errs.push("missing 'version'");
+  if ("entrypoint" in m) errs.push("'entrypoint' is not a manifest field; use 'main'");
+  if (m.apiVersion !== undefined) {
+    if (!Number.isInteger(m.apiVersion) || m.apiVersion < 1) errs.push("apiVersion must be a positive integer");
+    else if (m.apiVersion > SUPPORTED_API_VERSION) {
+      errs.push(`apiVersion ${m.apiVersion} is newer than this SDK supports (${SUPPORTED_API_VERSION})`);
+    }
+  }
+  // `main` is a path (runs on both sides) or { common, client, server }; "main.client" / "main.server" / "main.common" also work.
+  const entries = { common: undefined, client: undefined, server: undefined };
+  if (m.main !== undefined) {
+    if (m.main !== null && typeof m.main === "object" && !Array.isArray(m.main)) {
+      for (const side of Object.keys(entries)) entries[side] = m.main[side];
+      for (const k of Object.keys(m.main)) if (!(k in entries)) errs.push(`main.${k} is not a side (use common, client or server)`);
+    } else entries.common = m.main;
+  }
+  for (const side of Object.keys(entries)) if (m[`main.${side}`] !== undefined) entries[side] = m[`main.${side}`];
+  for (const [side, value] of Object.entries(entries)) {
+    if (value === undefined) continue;
+    const key = side === "common" ? "main" : `main.${side}`;
+    if (!nonEmpty(value)) errs.push(`'${key}' must be a non-empty string`);
+    else if (value.includes("..") || value.startsWith("/") || value.includes(":")) errs.push(`${key} must be a path inside the archive`);
+    else if (dir && !fs.existsSync(path.join(dir, value))) errs.push(`${key} '${value}' does not exist`);
+  }
+  const mainDefined = entries.common !== undefined || entries.server !== undefined;
+  for (const key of ["requires", "loadAfter"]) {
+    if (m[key] !== undefined && (!Array.isArray(m[key]) || !m[key].every(nonEmpty))) {
+      errs.push(`'${key}' must be an array of nonempty ids`);
+    }
+  }
+  if (m.permissions !== undefined) {
+    if (!Array.isArray(m.permissions)) errs.push("'permissions' must be an array");
+    else for (const p of m.permissions) if (!PERMISSIONS.has(p)) errs.push(`unknown permission ${JSON.stringify(p)}`);
+  }
+  if (m.minigames !== undefined) {
+    if (!Array.isArray(m.minigames)) errs.push("'minigames' must be an array");
+    else {
+      m.minigames.forEach((g, i) => {
+        const at = `minigames[${i}]`;
+        if (g === null || typeof g !== "object") return errs.push(`${at} must be an object`);
+        for (const k of ["id", "displayName", "entryFunction"]) if (!nonEmpty(g[k])) errs.push(`${at}: missing '${k}'`);
+        const minP = g.minPlayers ?? 1, maxP = g.maxPlayers ?? 1;
+        if (!Number.isInteger(minP) || !Number.isInteger(maxP) || minP < 1 || maxP < minP) {
+          errs.push(`${at}: players ${minP}...${maxP} invalid`);
+        }
+      });
+      if (m.minigames.length > 0 && !mainDefined) errs.push("'main' (or 'main.server') is required when minigames are declared");
+    }
+  }
+  validateGames(m, dir, errs);
+  validateWorldgen(m, dir, errs);
+  if (m.packs !== undefined) {
+    if (!Array.isArray(m.packs)) errs.push("'packs' must be an array");
+    else {
+      const seen = new Set();
+      m.packs.forEach((p, i) => {
+        const at = `packs[${i}]`;
+        if (p === null || typeof p !== "object" || Array.isArray(p)) return errs.push(`${at} must be an object`);
+        if (p.type !== "resource" && p.type !== "shader") errs.push(`${at}.type must be "resource" or "shader"`);
+        let id = p.id;
+        if (!nonEmpty(p.path)) errs.push(`${at}: missing 'path'`);
+        else {
+          const norm = p.path.replace(/\\/g, "/");
+          if (norm.split("/").includes("..") || norm.startsWith("/") || norm.includes(":")) {
+            errs.push(`${at}.path must be a path inside the archive, got '${p.path}'`);
+          } else if (dir && !fs.existsSync(path.join(dir, norm))) {
+            errs.push(`${at}.path '${p.path}' does not exist`);
+          } else if (!nonEmpty(id)) {
+            id = norm.split("/").filter(Boolean).pop().replace(/\.zip$/i, "").toLowerCase().replace(/[^a-z0-9_.-]/g, "_");
+          }
+        }
+        if (nonEmpty(id)) {
+          if (!/^[a-z0-9_.-]+$/.test(id)) errs.push(`${at}.id must be lowercase letters, digits, '_', '-' or '.', got '${id}'`);
+          else if (seen.has(id)) errs.push(`duplicate pack id '${id}'`);
+          else seen.add(id);
+        }
+        if (p.mode !== undefined && p.mode !== "required" && p.mode !== "optional") errs.push(`${at}.mode must be "required" or "optional"`);
+        if (p.description !== undefined && typeof p.description !== "string") errs.push(`${at}.description must be a string`);
+      });
+    }
+  }
+  return errs;
+}
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+const PACK_SKIP_DIRS = new Set([".git", "node_modules"]);
+const PACK_SKIP_FILES = new Set([".DS_Store", "Thumbs.db"]);
+
+/// Relative posix paths of every file under `dir`, skipping .git, node_modules and OS junk.
+function listPackFiles(dir, outPath, rel = "") {
+  const out = [];
+  for (const ent of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${ent.name}` : ent.name;
+    if (ent.isDirectory()) {
+      if (!PACK_SKIP_DIRS.has(ent.name)) out.push(...listPackFiles(dir, outPath, r));
+    } else if (ent.isFile() && !PACK_SKIP_FILES.has(ent.name) && path.resolve(dir, r) !== outPath) {
+      out.push(r);
+    }
+  }
+  return out.sort();
+}
+
+/// Writes a plain deflate zip in pure node: no zip/PowerShell dependency, no shell quoting,
+/// forward-slash entry names (Windows PowerShell's Compress-Archive emits backslashes).
+function writeZip(dir, files, outPath) {
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const rel of files) {
+    const data = fs.readFileSync(path.join(dir, rel));
+    const name = Buffer.from(rel, "utf8");
+    const comp = zlib.deflateRawSync(data);
+    const [method, body] = comp.length < data.length ? [8, comp] : [0, data];
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8 names
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x21, 12); // 1980-01-01
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    chunks.push(local, name, body);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(20, 4);
+    cen.writeUInt16LE(20, 6);
+    cen.writeUInt16LE(0x0800, 8);
+    cen.writeUInt16LE(method, 10);
+    cen.writeUInt16LE(0, 12);
+    cen.writeUInt16LE(0x21, 14);
+    cen.writeUInt32LE(crc, 16);
+    cen.writeUInt32LE(body.length, 20);
+    cen.writeUInt32LE(data.length, 24);
+    cen.writeUInt16LE(name.length, 28);
+    cen.writeUInt32LE(offset, 42);
+    central.push(cen, name);
+    offset += 30 + name.length + body.length;
+  }
+  const cenBuf = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(cenBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  fs.writeFileSync(outPath, Buffer.concat([...chunks, cenBuf, end]));
+}
+
+function cmdInit(rawName, targetDir) {
+  if (!rawName || !/^[a-z0-9._-]+$/i.test(rawName)) {
+    console.error("Usage: recrafted-mod init <mod-id> [dir]");
+    process.exit(1);
+  }
+  // Manifest ids are reverse-DNS, lowercase, no hyphens ("my-mod" -> "com.example.my_mod").
+  const modID = deriveModID(rawName);
+  if (!modID) {
+    console.error(`Cannot derive a valid mod id from '${rawName}'. Use e.g. com.example.my_mod.`);
+    process.exit(1);
+  }
+  const dir = path.resolve(targetDir || rawName);
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "types"), { recursive: true });
+
+  const dtsSrc = path.join(sdkRoot, "recrafted.d.ts");
+  if (fs.existsSync(dtsSrc)) {
+    fs.copyFileSync(dtsSrc, path.join(dir, "types", "recrafted.d.ts"));
+  }
+
+  const manifest = {
+    modID,
+    name: rawName,
+    version: "0.1.0",
+    apiVersion: SUPPORTED_API_VERSION,
+    description: "Re:Crafted mod created with @recrafted/sdk.",
+    main: "index.js",
+    permissions: ["events", "commands"],
+    requires: ["recrafted.core"],
+  };
+  fs.writeFileSync(path.join(dir, "mod.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+  const entryJS = `// Re:Crafted Mod entrypoint (runs inside QuickJS-ng on macOS & Windows)
+game.on("playerJoin", ({ player }) => {
+  game.chat.send("[${modID}] Welcome, " + player.name + "!");
+});
+`;
+  fs.writeFileSync(path.join(dir, "index.js"), entryJS);
+
+  const entryTS = `/// <reference path="../types/recrafted.d.ts" />
+
+game.on("playerJoin", ({ player }) => {
+  game.chat.send("[${modID}] Welcome, " + player.name + "!");
+});
+`;
+  fs.writeFileSync(path.join(dir, "src", "index.ts"), entryTS);
+
+  const tsconfig = {
+    compilerOptions: {
+      target: "ES2022",
+      module: "ESNext",
+      strict: true,
+      outDir: ".",
+      rootDir: "src",
+    },
+    include: ["src/**/*.ts", "types/**/*.d.ts"],
+  };
+  fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify(tsconfig, null, 2) + "\n");
+  console.log(`Scaffolded Re:Crafted mod '${modID}' in ${dir}`);
+}
+
+function cmdPack(dirArg, outArg) {
+  const dir = path.resolve(dirArg || ".");
+  const manifestPath = path.join(dir, "mod.json");
+  if (!fs.existsSync(manifestPath)) {
+    console.error(`Error: ${manifestPath} not found.`);
+    process.exit(1);
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch (e) {
+    console.error(`Error: ${manifestPath} is not valid JSON: ${e.message}`);
+    process.exit(1);
+  }
+  const problems = validateManifest(manifest, dir);
+  if (problems.length > 0) {
+    console.error(`Error: invalid ${manifestPath}:`);
+    for (const p of problems) console.error(`  - ${p}`);
+    process.exit(1);
+  }
+  const outPath = path.resolve(outArg || `${manifest.modID}-${manifest.version}.rcmod`);
+  const files = listPackFiles(dir, outPath);
+  writeZip(dir, files, outPath);
+  console.log(`Packaged ${outPath} (${files.length} files)`);
+}
+
+function cmdInstall(targetArg) {
+  const src = path.resolve(targetArg || ".");
+  const modsDir = defaultModsDir();
+  fs.mkdirSync(modsDir, { recursive: true });
+  const stat = fs.statSync(src);
+  const dst = path.join(modsDir, path.basename(src));
+  if (stat.isDirectory()) {
+    fs.rmSync(dst, { recursive: true, force: true });
+    fs.cpSync(src, dst, { recursive: true });
+  } else {
+    fs.copyFileSync(src, dst);
+  }
+  console.log(`Installed ${src} -> ${dst}`);
+}
+
+const [, , cmd, ...rest] = process.argv;
+switch (cmd) {
+  case "init":
+    cmdInit(rest[0], rest[1]);
+    break;
+  case "pack": {
+    const oIdx = rest.indexOf("-o");
+    const out = oIdx >= 0 ? rest[oIdx + 1] : undefined;
+    const dir = rest.find((a, i) => a !== "-o" && (oIdx < 0 || i !== oIdx + 1));
+    cmdPack(dir, out);
+    break;
+  }
+  case "install":
+    cmdInstall(rest[0]);
+    break;
+  case "mods-dir":
+    console.log(defaultModsDir());
+    break;
+  default:
+    console.log("Re:Crafted Mod SDK CLI (@recrafted/sdk)");
+    console.log("  recrafted-mod init <mod-id> [dir]");
+    console.log("  recrafted-mod pack [dir] [-o out.rcmod]");
+    console.log("  recrafted-mod install [dir-or-rcmod]");
+    console.log("  recrafted-mod mods-dir");
+    break;
+}

@@ -2,7 +2,7 @@
   "pack": {
     "pack_format": 46,
     "min_format": 46,
-    "max_format": 75,
+    "max_format": 999,
     "description": "Re:Crafted's original Dusk Dunes & Midnight Aurora menu panoramas"
   }
 }

@@ -1,0 +1,24 @@
+{
+  "modID": "com.recrafted.oneblock",
+  "name": "OneBlock",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Example custom game: one block over the void, and a new one each time you mine it.",
+  "main.server": "server.js",
+  "permissions": ["world.write", "player.write"],
+  "onlyInGames": true,
+  "games": [
+    {
+      "id": "oneblock",
+      "name": "OneBlock",
+      "description": "Mine the block. Another takes its place.",
+      "icon": "grass_block",
+      "entryFunction": "oneBlock",
+      "gameModes": ["survival", "creative"],
+      "worldTypes": [
+        { "base": "superflat", "id": "void", "name": "Void", "layers": ["air"], "structures": false, "customize": false, "nether": "void" }
+      ],
+      "world": { "structures": false, "locked": ["worldType", "structures"] }
+    }
+  ]
+}

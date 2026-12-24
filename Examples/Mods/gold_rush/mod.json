@@ -1,0 +1,159 @@
+{
+  "modID": "com.recrafted.gold_rush",
+  "name": "Gold Rush",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Example custom game: mine the most gold before time runs out.",
+  "main.server": "server.js",
+  "permissions": [
+    "world.write",
+    "player.write"
+  ],
+  "onlyInGames": true,
+  "games": [
+    {
+      "id": "gold_rush",
+      "name": "Gold Rush",
+      "description": "Mine the most gold before time runs out. Deeper layers hold more of it.",
+      "icon": {
+        "layers": [
+          [
+            "ssss",
+            "sgss",
+            "sssd",
+            "ssgs"
+          ],
+          [
+            "ssss",
+            "sdss",
+            "ss..",
+            "sg.."
+          ],
+          [
+            "gsss",
+            "s...",
+            "s...",
+            "...."
+          ],
+          [
+            "l...",
+            "....",
+            "....",
+            "...."
+          ]
+        ],
+        "key": {
+          "s": "stone",
+          "g": "gold_ore",
+          "d": "deepslate_gold_ore",
+          "l": "gold_block"
+        }
+      },
+      "entryFunction": "goldRush",
+      "gameModes": [
+        {
+          "base": "survival",
+          "id": "race",
+          "name": "Race",
+          "description": "Everyone digs for themselves against the clock.",
+          "icon": {
+            "layers": [
+              [
+                "gs",
+                "sg"
+              ]
+            ],
+            "key": {
+              "g": "gold_ore",
+              "s": "stone"
+            }
+          }
+        },
+        {
+          "base": "creative",
+          "id": "practice",
+          "name": "Practice",
+          "description": "Creative mode with no timer.",
+          "icon": "gold_block"
+        }
+      ],
+      "worldTypes": [
+        {
+          "base": "superflat",
+          "id": "mine",
+          "name": "The Mine",
+          "description": "Thick stone with seams of gold ore.",
+          "icon": "gold_ore",
+          "layers": [
+            "bedrock",
+            "4*gold_ore",
+            "8*stone",
+            "2*gold_ore",
+            "16*stone",
+            "gold_ore",
+            "12*stone",
+            "2*dirt",
+            "grass_block"
+          ],
+          "structures": false,
+          "customize": {
+            "layers": true,
+            "options": [
+              {
+                "type": "toggle",
+                "id": "torches",
+                "label": "Torches",
+                "description": "Everyone starts with 32 torches.",
+                "default": true
+              }
+            ]
+          }
+        },
+        "default"
+      ],
+      "world": {
+        "difficulty": "peaceful",
+        "bonusChest": false,
+        "gameRules": {
+          "keep_inventory": true
+        },
+        "locked": [
+          "difficulty",
+          "bonusChest"
+        ]
+      },
+      "options": [
+        {
+          "type": "slider",
+          "id": "minutes",
+          "label": "Round length",
+          "description": "Minutes until the gold is counted.",
+          "min": 1,
+          "max": 20,
+          "step": 1,
+          "default": 5
+        },
+        {
+          "type": "choice",
+          "id": "pickaxe",
+          "label": "Pickaxe",
+          "options": [
+            {
+              "value": "iron_pickaxe",
+              "label": "Iron"
+            },
+            {
+              "value": "diamond_pickaxe",
+              "label": "Diamond"
+            },
+            {
+              "value": "netherite_pickaxe",
+              "label": "Netherite"
+            }
+          ],
+          "default": "iron_pickaxe"
+        }
+      ]
+    }
+  ]
+}

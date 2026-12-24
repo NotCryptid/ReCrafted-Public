@@ -1,0 +1,15 @@
+{
+  "title": "Paper Blocks",
+  "mainScreen": "main",
+  "defaults": { "edges": true },
+  "screens": {
+    "main": {
+      "title": "Paper Blocks",
+      "columns": 1,
+      "controls": [ { "id": "edges", "type": "toggle", "label": "Block edges" } ]
+    }
+  },
+  "replacements": [
+    { "when": { "option": "edges", "equals": false }, "from": "Replacements/flat", "to": "assets/minecraft/textures/block" }
+  ]
+}

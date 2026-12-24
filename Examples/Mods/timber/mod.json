@@ -1,0 +1,9 @@
+{
+  "modID": "com.example.timber",
+  "name": "Timber",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Mine one log and the whole trunk above it comes down.",
+  "main.server": "server.js",
+  "permissions": ["world.write"]
+}
