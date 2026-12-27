@@ -1,7 +1,13 @@
 // Re:Crafted Mod SDK TypeScript Definitions
 //
 // Permissions: calls marked "Requires permission" throw a JS error unless the mod lists that
-// permission in mod.json and the player approved it. Unmarked calls need no permission.
+// permission in mod.json. There is no approval prompt: everything a mod lists is granted, except
+// that scripts running on a client joined to a server never get world.write or player.write.
+// Unmarked calls need no permission.
+//
+// Setup: keep this file in the project and use the jsconfig.json / tsconfig.json that
+// `recrafted-mod init` writes ("lib": ["ES2023"], "types": []), so the editor offers exactly
+// what the game has: no DOM, no Node, no setTimeout (use game.scheduler).
 //
 // Time limits: a script gets 50 ms per entry (event, command, hook, packet, module top level)
 // outside the per-tick budget. A mod that times out 3 times in a row is disabled and the
@@ -9,12 +15,16 @@
 //
 // mod.json: { "modID": "com.example.my_mod", "name", "version", "main": "index.js",
 //             "apiVersion": 1 (optional, default 1; newer than the game supports is rejected),
-//             "permissions": [...], "requires": [...], "loadAfter": [...], "minigames": [...],
+//             "permissions": [...], "requires": [...], "loadAfter": [...], "packs": [...],
 //             "games": [...], "gameModes": [...], "worldTypes": [...], "onlyInGames": false }   (see ModGameManifest)
 // Each mod has a 64 MiB QuickJS memory limit. Export function onUnload() from the entry
 // module to run cleanup before storage is flushed on normal unload, reload or world exit.
 
-/** Block coordinates must be finite numbers within +-30,000,000; anything else throws. */
+/**
+ * A position or vector. NaN, infinity and missing components are refused with an error by every call that takes one.
+ * A block position outside +-30,000,000 also throws. What happens outside the world border or the build height depends on the
+ * call: teleports and spawns are clamped to the nearest allowed position, block writes and explosions are refused (false).
+ */
 export interface Vec3 {
   x: number;
   y: number;
@@ -57,6 +67,8 @@ export interface Player {
   readonly saturation: number;
   readonly inventory: PlayerInventory;
   readonly gameMode: GameMode;
+  /** False for a vanilla client on your LAN world: it cannot show ui views, so tell it through chat or titles. */
+  readonly canShowUI: boolean;
   /** Requires player.write. Clamped to maxHealth. Zero triggers death. */
   setHealth(amount: number): boolean;
   /** Requires player.write. */
@@ -72,8 +84,15 @@ export interface Player {
   /** Requires player.write. Restores the default base value. */
   resetAttribute(id: string): boolean;
   give(item: string, count?: number): void;
+  /**
+   * The position is clamped to the world border, +-30,000,000 and the build height (like vanilla's WorldBorder.clampToBounds).
+   * Changing dimension is not supported: a `dimension` other than the one the host is in does nothing.
+   */
   teleport(to: Vec3, dimension?: string): void;
-  /** Where this player respawns in the Overworld, used exactly (no search for ground). LAN guests keep it until they leave. */
+  /**
+   * Where the player comes back after dying, in the dimension the host is in. Clamped like a teleport. The host's is saved
+   * with the world; a guest's lasts until they leave, so set it again on `playerJoin`.
+   */
   setSpawnPoint(to: Vec3): void;
   sendMessage(text: string): void;
   addEffect(effectId: string, durationTicks: number, amplifier?: number): void;
@@ -93,13 +112,6 @@ export interface GameEvents {
   blocksChanged: { sections: Vec3[] };
   chunksLoaded: { chunks: { x: number; z: number }[] };
   chunksUnloaded: { chunks: { x: number; z: number }[] };
-}
-
-/** Sends to the mod log (log = info, warn, error). Arguments are stringified and joined by spaces. */
-export interface Console {
-  log(...args: unknown[]): void;
-  warn(...args: unknown[]): void;
-  error(...args: unknown[]): void;
 }
 
 /** Thrown when a script calls an API that does not belong to its side (see "Client and server scripts" in the SDK README). */
@@ -132,10 +144,14 @@ export type SettingDefinition =
   /** Runs `onClick` when pressed in the options screen. */
   | (SettingsCommon & { type: "button"; onClick: () => void });
 
-export interface SettingHandle<T = unknown> {
+/** What `add` returns for a `header` or a `button`: a row without a value. */
+export interface SettingRow {
   readonly id: string;
   readonly type: string;
-  /** The current value (absent for headers and buttons). */
+}
+
+export interface SettingHandle<T = unknown> extends SettingRow {
+  /** The current value. */
   get(): T;
   /** Validates and stores a value, runs `onChange`. False when the value does not fit the definition. */
   set(value: T): boolean;
@@ -145,15 +161,16 @@ export interface SettingsTab {
   readonly id: string;
   readonly title: string;
   /** Adds a row. Throws on an invalid definition, a duplicate id on another tab, or a default outside min/max. */
-  add(def: SettingDefinition): SettingHandle;
+  add(def: Extract<SettingDefinition, { type: "header" | "button" }>): SettingRow;
+  add(def: Exclude<SettingDefinition, { type: "header" | "button" }>): SettingHandle<any>;
 }
 
 export interface SettingsAPI {
   /** Registers (or updates) a tab. Registering the same id again returns the same tab. A mod may have up to 16 tabs and 256 settings. */
   registerTab(def: { id: string; title: string; icon?: string }): SettingsTab;
   /** A setting of this mod, or `get(modId, key)` of another mod (its stored value, or the default while that mod's tabs are known). */
-  get(key: string): unknown;
-  get(modId: string, key: string): unknown;
+  get(key: string): any;
+  get(modId: string, key: string): any;
   /** Same as `handle.set`. */
   set(key: string, value: unknown): boolean;
   /** Back to the default. */
@@ -161,9 +178,9 @@ export interface SettingsAPI {
 }
 
 export interface Game {
-  /** Where this script runs: `"server"` for scripts that simulate the world (singleplayer, LAN host, Re:Crafted server) and
-   *  `"client"` for scripts that draw and take input. Flat packages see the side their host plays: `"server"` in singleplayer
-   *  and on a LAN host, `"client"` on a client joined to another server. Replaces the old `"authority"`. */
+  /** Where this script runs: `"server"` for scripts that simulate the world (singleplayer, LAN host) and `"client"` for
+   *  scripts that draw and take input. Flat packages see the side their host plays: `"server"` in singleplayer and on a LAN
+   *  host, `"client"` on a client joined to another server. */
   readonly side: "client" | "server";
   /** Whether this script covers the client layer (a flat script in singleplayer is both client and server). */
   readonly isClient: boolean;
@@ -217,6 +234,7 @@ export interface Game {
   on<K extends keyof GameEvents>(event: K, fn: (e: GameEvents[K]) => void): Unsubscribe;
 }
 
+/** Only `playerSettings` health, hunger, gameMode and the first spawn point are applied so far; the rest is read and ignored. */
 export interface SlateDefinition {
   gameRules?: Record<string, boolean | number>;
   startingGear?: {
@@ -247,6 +265,10 @@ export interface MatchEvents extends GameEvents {
   roundStart: { round: number };
 }
 
+/**
+ * The argument of a `minigames[].entryFunction`. Nothing in the game starts a minigame yet, so use a custom game
+ * (`games` in mod.json) instead. `roundStart` is never sent.
+ */
 export interface Match {
   readonly players: readonly Player[];
   on<K extends keyof MatchEvents>(event: K, fn: (e: MatchEvents[K]) => void): Unsubscribe;
@@ -369,8 +391,6 @@ export interface UIKit {
   grid(columns: number, ...children: UIChild[]): UIElement;
   /** A titled group. */
   section(title: UIValue<string>, ...children: UIChild[]): UIElement;
-  /** Older name of `section`. */
-  modal(title: UIValue<string>, ...children: UIChild[]): UIElement;
   divider(): UIElement;
   spacer(px?: UIValue<number>): UIElement;
 }
@@ -459,8 +479,6 @@ export interface ModWorldType {
   customize?: boolean | ModWorldCustomize;
   /** Your own terrain in place of `base`'s (use `base: "default"`). Needs the "worldgen" permission. */
   generator?: ModTerrainGenerator;
-  /** "void" empties the Nether. */
-  nether?: "void" | "normal";
 }
 
 /** The terrain of a world type. */
@@ -597,7 +615,7 @@ export interface ModGameManifest {
   worldgen?: ModWorldgenManifest;
 }
 
-// Requires permission "world.write" (to call edit/set/fill).
+// Passed to world.edit.
 export interface BlockEdit {
   set(pos: Vec3, block: BlockId): void;
   fill(from: Vec3, to: Vec3, block: BlockId): void;
@@ -621,11 +639,40 @@ export interface RaycastHit {
   readonly point: Vec3;
 }
 
-// Singleplayer only: worlds joined over multiplayer do not run mods.
+/** The world border (vanilla `WorldBorder`), the same in every dimension. A snapshot: read it again for new values. */
+export interface WorldBorderInfo {
+  readonly center: { readonly x: number; readonly z: number };
+  /** Side length now, in blocks. */
+  readonly size: number;
+  /** The side length it is moving to; equal to `size` when it is not moving. */
+  readonly targetSize: number;
+  /** Ticks until it reaches `targetSize`; 0 when it is not moving. */
+  readonly remainingTicks: number;
+  /** The edges. A position is inside when minX <= x < maxX and minZ <= z < maxZ. */
+  readonly minX: number;
+  readonly minZ: number;
+  readonly maxX: number;
+  readonly maxZ: number;
+  /** Blocks from the edge at which the screen starts to turn red. */
+  readonly warningDistance: number;
+  /** Ticks of warning ahead of a moving border. */
+  readonly warningTime: number;
+  /** Damage per block past the buffer. */
+  readonly damagePerBlock: number;
+  /** Blocks past the edge before damage starts. */
+  readonly damageBuffer: number;
+}
+
 // spawnEntity data keys: name (string), health (number), baby (boolean).
 // getBlockEntity/setBlockEntityData cover sign, command_block and mob_spawner, plus the block entities your own mod registers
 // with registry.registerBlockEntity (see BlockEntityDefinition). Mod block entities are not synced to multiplayer clients yet.
 export interface WorldAPI {
+  /** The world border; null when the host does not have one. */
+  getBorder(): WorldBorderInfo | null;
+  /** Whether x and z are inside the world border and +-30,000,000. Height is not checked. */
+  isInsideBorder(pos: { x: number; z: number }): boolean;
+  /** Where a teleport or spawn at `pos` would end up: clamped to the border, +-30,000,000 and the build height. */
+  clampToBounds(pos: Vec3): Vec3;
   getBlock(pos: Vec3): BlockId;
   /** First free Y above the highest non-air block of the column, or null if the chunk is not loaded. */
   getHeight(x: number, z: number): number | null;
@@ -638,16 +685,28 @@ export interface WorldAPI {
    * collision or outline shape. maxDist defaults to 64 and is capped at 256. Returns null on a miss.
    */
   raycast(from: Vec3, dir: Vec3, maxDist?: number): RaycastHit | null;
-  /** Requires permission "world.write". Applied at the end of the tick. */
-  setBlock(pos: Vec3, block: BlockId): void;
-  /** Requires permission "world.write". Batched; at most 1,048,576 blocks per tick. */
-  edit(fn: (e: BlockEdit) => void): void;
-  /** Requires permission "world.write". */
+  /**
+   * Requires permission "world.write". Applied at the end of the tick. False, and nothing is written, when `pos` is outside the
+   * world border or the build height. An unknown block id throws.
+   */
+  setBlock(pos: Vec3, block: BlockId): boolean;
+  /**
+   * Requires permission "world.write". Batched; at most 1,048,576 blocks per tick. False, and nothing of the batch is written,
+   * when any position or fill corner is outside the world border or the build height.
+   */
+  edit(fn: (e: BlockEdit) => void): boolean;
+  /**
+   * Requires permission "world.write". The position is clamped like a teleport. Returns the entity's id, or "" when the type
+   * is unknown, cannot be spawned, or this script does not simulate the world.
+   */
   spawnEntity(entityId: string, pos: Vec3, data?: Record<string, unknown>): string;
-  /** Requires permission "world.write". */
+  /** Requires permission "world.write". Clamped like a teleport. Returns the entity's id, or "" for an unknown item. */
   spawnItem(itemId: string, pos: Vec3, count?: number): string;
-  /** Requires permission "world.write". */
-  explode(pos: Vec3, power: number, fire?: boolean): void;
+  /**
+   * Requires permission "world.write". `power` is capped at 64 (TNT is 4). False, and nothing happens, when `pos` is outside
+   * the world border: an explosion is never moved.
+   */
+  explode(pos: Vec3, power: number, fire?: boolean): boolean;
   playSound(soundId: string, pos: Vec3, volume?: number, pitch?: number): void;
   spawnParticle(particleId: string, pos: Vec3, count?: number): void;
   getEntitiesInBox(min: Vec3, max: Vec3): EntitySnapshot[];
@@ -655,27 +714,28 @@ export interface WorldAPI {
    * Data of the block entity at pos: the data map of a mod block entity, or the fields of a sign, command block or mob
    * spawner (with a "type" key). Null when there is none.
    */
-  getBlockEntity(pos: Vec3): Record<string, unknown> | null;
+  getBlockEntity(pos: Vec3): Record<string, any> | null;
   /**
    * Requires permission "world.write". Top-level keys of `data` are merged into the block entity's data; a null value
-   * deletes the key. Works on a mod block entity even when the block was not placed by a player (the record is created if
+   * deletes the key. False when there is no block entity at `pos`, the data does not fit it, or `pos` is outside the world
+   * border or build height. Works on a mod block entity even when the block was not placed by a player (the record is created if
    * a registered block entity belongs to the block). The data is JSON, at most 64 KB, saved with the world.
    */
-  setBlockEntityData(pos: Vec3, data: Record<string, unknown>): void;
+  setBlockEntityData(pos: Vec3, data: Record<string, unknown>): boolean;
   /**
-   * Item slots at pos: `{id, count}` or null per slot, of a container block (chest, barrel, hopper, furnace...) or of a mod
-   * block entity declared with `inventorySize`. Null when pos has neither. A mod block entity has no GUI for its slots.
+   * Item slots of a mod block entity declared with `inventorySize`: `{id, count}` or null per slot. Null when pos has no
+   * mod block entity. There is no GUI for these slots; they are storage a mod reads and writes (and show in its own Slate/UI).
    */
   getBlockEntityItems(pos: Vec3): Array<{ id: string; count: number } | null> | null;
   /**
    * Requires permission "world.write". Puts an item in a slot (null or count 0 empties it; count is capped at 99). Returns
-   * false when pos has no container or mod block entity, the slot is out of range or the item id is unknown. A block placed
-   * with setBlock is there from the next tick.
+   * false when pos has no mod block entity, the slot is out of range, the item id is unknown, or pos is outside the world
+   * border or build height.
    */
   setBlockEntityItem(pos: Vec3, slot: number, item: { id: string; count?: number } | null): boolean;
 }
 
-// Requires permission "structures"
+// Requires permission "structures". Accepted and kept, but the game does not draw or simulate moving structures yet.
 export interface MovingStructure {
   readonly id: string;
   position: Vec3;
@@ -689,7 +749,7 @@ export interface StructuresAPI {
   create(opts: { origin: Vec3; blocks: { pos: Vec3; block: BlockId }[] }): MovingStructure;
 }
 
-// Requires permission "render"
+// Requires permission "render". Accepted and kept, but the game does not draw mod render passes or portals yet.
 export interface RenderPass {
   enabled: boolean;
   remove(): void;
@@ -716,19 +776,24 @@ export interface RenderAPI {
 // Saved under the world folder and flushed on world save and exit. Keys are at most 256 chars;
 // the whole store is capped at 1 MiB and set() throws when a value is not JSON or would exceed it.
 export interface StorageAPI {
-  get(key: string): unknown;
+  get(key: string): any;
   set(key: string, value: unknown): void;
-  delete(key: string): void;
+  /** True when the key was there. */
+  delete(key: string): boolean;
   keys(): string[];
 }
 
 // Registration: "registries" (blocks, items, entities, block entities, recipes, tags, loot
-// modifiers) and "commands" (registerCommand). registerKeybind needs no permission.
+// modifiers) and "commands" (registerCommand).
+//
+// What works today: block hooks, item hooks, block entities and commands. New block, item and
+// entity types are NOT added to the game yet, their properties (hardness, stack size, ...) are not
+// applied, entity hooks never run, and recipes, tags and loot modifiers are not applied. Attach
+// hooks to existing ids such as "minecraft:stone". Block and item hooks run for the player at the
+// host computer, not for LAN guests.
 //
 // A mod owns its full id and the final segment as namespaces. Bare block, item and
-// keybind ids get the short namespace. For other mods' ids and minecraft: ids,
-// registerBlock/registerItem only attach hooks. No models or textures are added.
-// Block hooks fire for the full id, e.g. "minecraft:stone".
+// keybind ids get the short namespace.
 // onStep fires for the player standing on the block. onRandomTick is driven by the mod runtime
 // (a few random blocks per loaded section near the player). onNeighborChanged is capped per tick.
 //
@@ -813,7 +878,7 @@ export interface BlockEntityContext {
   /** Dimension id, e.g. "minecraft:overworld". */
   readonly dimension: string;
   /** Snapshot of the data map when the hook started. Change it with world.setBlockEntityData(ctx.pos, {...}). */
-  readonly data: Record<string, unknown>;
+  readonly data: Record<string, any>;
   /** The `id` of the definition this block entity belongs to. */
   readonly blockEntityId: string;
   /** The block at pos, e.g. "mymod:machine". */
@@ -891,7 +956,7 @@ export interface CommandDefinition {
     min?: number;
     max?: number;
   }[];
-  execute: (ctx: { player?: Player; args: Record<string, unknown> }) => void;
+  execute: (ctx: { player?: Player; args: Record<string, any> }) => void;
 }
 
 export interface KeybindDefinition {
@@ -928,8 +993,6 @@ export interface RegistryAPI {
   registerLootModifier(def: LootModifierDefinition): void;
   /** Requires permission "commands". */
   registerCommand(def: CommandDefinition): void;
-  /** No permission needed. Registering the same id again replaces the previous callbacks. */
-  registerKeybind(def: KeybindDefinition): void;
 }
 
 // Requires permission "events" (events.on). events.emit needs no permission.
@@ -943,15 +1006,18 @@ export interface CancellableEvent {
   cancel(): void;
 }
 
-// Event semantics (singleplayer only):
+// Event semantics. These run where the world is simulated (singleplayer and the LAN host). Block,
+// item and attack events are for the player at that computer; LAN guests raise chatMessage and
+// commandExecute, and playerJoin, playerLeave and playerDeath on game.on.
 //  - entityID on entityDamage/entityDeath is the entity TYPE id ("minecraft:zombie"; the player is
 //    "minecraft:player"). playerAttack.targetID is the instance id of the target.
 //  - entityDamage.amount is writable; cancel() negates the hit. source is the damage kind string.
 //  - blockBreak.drops is writable and applies when the break would drop items. cancel() keeps the block.
 //  - blockInteract/itemUse hand is "main_hand".
 //  - chatMessage.message is writable. commandExecute.command has no leading slash.
-//  - Game events (game.on): playerJoin, playerLeave, playerDeath, advancementGranted,
-//    blockBroken, blocksChanged, chunksLoaded, chunksUnloaded.
+//  - Game events (game.on): tick, playerJoin, playerLeave, playerDeath, advancementGranted,
+//    blockBroken, gameStart, blocksChanged, chunksLoaded, chunksUnloaded.
+//  - chunkDecorate and renderFrame can be listened for but are never sent yet.
 // entitySpawn runs before local natural and explicit mob spawns. Cancelling it prevents insertion.
 // Saved mobs, dimension transfers and spawns inside another entity callback bypass this event.
 export interface BusEvents {
@@ -976,7 +1042,7 @@ export interface BusEvents {
 export interface EventBusAPI {
   /** Requires permission "events". */
   on<K extends keyof BusEvents>(event: K, fn: (e: BusEvents[K]) => void, priority?: EventPriority): Unsubscribe;
-  on(event: string, fn: (e: CancellableEvent & { data?: unknown }) => void, priority?: EventPriority): Unsubscribe;
+  on(event: string, fn: (e: CancellableEvent & { data?: any }) => void, priority?: EventPriority): Unsubscribe;
   emit(event: string, data?: unknown): void;
 }
 
@@ -988,10 +1054,11 @@ export interface NetworkAPI {
   sendToServer(channelId: string, data: unknown): void;
   sendToPlayer(player: Player | string, channelId: string, data: unknown): void;
   broadcast(channelId: string, data: unknown): void;
-  onPacket(channelId: string, fn: (ctx: { channel: string; data: unknown; senderId?: string }) => void): Unsubscribe;
+  onPacket(channelId: string, fn: (ctx: { channel: string; data: any; senderId?: string }) => void): Unsubscribe;
 }
 
-// Requires permission "worldgen" for every call below.
+// Requires permission "worldgen" for every call below. Neither call changes the world yet:
+// use mod.json `worldgen` and `worldTypes[].generator`.
 export interface WorldgenAPI {
   /** Recorded, but the generator does not apply it yet. Use mod.json `worldgen` to add biomes, ores and structures. */
   modifyBiomes(def: {
@@ -1001,11 +1068,20 @@ export interface WorldgenAPI {
     removeFeatures?: string[];
     addSpawns?: string[];
   }): void;
+  /** Recorded, but never called yet. */
   onChunkDecorate(fn: (ctx: { chunkX: number; chunkZ: number; dimension: string }) => void): void;
 }
 
 declare global {
-  const console: Console;
+  // `console` is declared so that it merges with the one in lib.dom or @types/node when a project has them,
+  // instead of "Cannot redeclare block-scoped variable 'console'".
+  /** The mod log (log = info, warn, error). Arguments are turned into text and joined by spaces. */
+  interface Console {
+    log(...args: unknown[]): void;
+    warn(...args: unknown[]): void;
+    error(...args: unknown[]): void;
+  }
+  var console: Console;
   const game: Game;
   const ui: UIKit;
   const world: WorldAPI;

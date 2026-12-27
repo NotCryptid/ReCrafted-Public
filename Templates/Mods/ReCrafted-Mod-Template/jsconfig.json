@@ -1,4 +1,4 @@
 {
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "checkJs": true },
+  "compilerOptions": { "target": "ES2023", "module": "ESNext", "moduleDetection": "force", "lib": ["ES2023"], "types": [], "checkJs": true, "strict": false, "noEmit": true },
   "include": ["**/*.js", "types/recrafted.d.ts"]
 }

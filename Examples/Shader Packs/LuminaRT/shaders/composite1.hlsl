@@ -78,7 +78,7 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
     float3 relPos = ReconstructRelPos(i.uv, depth, frame);
     float dist = length(relPos);
 
-// With NVIDIA DLSS Ray Reconstruction (RC_DLSS_RR, shaderpack API 3) the denoising and temporal accumulation already happened
+// With NVIDIA DLSS Ray Reconstruction (RC_DLSS_RR) the denoising and temporal accumulation already happened
 // after raytrace.hlsl: this stage then only passes the colour (and the surface distance alpha) through.
 #if TEMPORAL_DENOISE && !RC_DLSS_RR
     float histTrust = 0.0;

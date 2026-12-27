@@ -418,7 +418,7 @@ bool LIsPlantClass(uint c) { return c == MAT_PLANT || c == MAT_TUFT || c == MAT_
 
 uint LMaterial(ConstantBuffer<FrameConstants> frame, uint layer) {
     uint idx = asuint(frame.frameMeta.w);
-    if (idx == 0u || idx > 0xFFFFu || layer >= 0xFFFFu) return MAT_STANDARD;   // 0xFFFF is the entity proxy layer (API 3 rtEntities)
+    if (idx == 0u || idx > 0xFFFFu || layer >= 0xFFFFu) return MAT_STANDARD;   // 0xFFFF is the entity proxy layer (rtEntities)
     ByteAddressBuffer mt = ResourceDescriptorHeap[idx];
     return mt.Load(layer * 4u);
 }
@@ -466,7 +466,7 @@ bool LHitTexel(ConstantBuffer<FrameConstants> frame, inout RayQuery<RAY_FLAG_FOR
                out float4 tx, out float3 tint, out uint cls) {
     uint prim = q.CommittedPrimitiveIndex();
     StructuredBuffer<uint4> metaBuf = ResourceDescriptorHeap[metaIdx];
-    // API 3: with capabilities.rtEntities the TLAS has a second instance (entity proxy quads). Its InstanceID is the offset of its
+    // With capabilities.rtEntities the TLAS has a second instance (entity proxy quads). Its InstanceID is the offset of its
     // metadata in the same buffer, so the quad's record is always at (PrimitiveIndex >> 1) + InstanceID. Entity records carry layer
     // 0xFFFF: opaque, untextured, tinted by the entity's lit colour.
     uint4 meta = metaBuf[(prim >> 1) + q.CommittedInstanceID()];

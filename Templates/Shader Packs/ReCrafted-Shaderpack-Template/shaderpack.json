@@ -2,7 +2,7 @@
   "name": "Shaderpack Template",
   "author": "YourName",
   "version": "1.0.0",
-  "apiVersion": 2,
+  "apiVersion": 1,
   "description": "Minimal Java-structured HLSL SM 6.6 shaderpack template for Re:Crafted",
   "capabilities": {
     "rayTracing": true,

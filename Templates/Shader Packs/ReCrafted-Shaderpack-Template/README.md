@@ -16,7 +16,7 @@ case for any pack name: bundled packs are discovered, configured, compiled and g
 - [Denoiser guides (DLSS Ray Reconstruction)](#denoiser-guides-dlss-ray-reconstruction)
 - [Scene encoding](#scene-encoding-a-pack-convention)
 - [Debug hooks](#debug-hooks)
-- [API versioning and changelog](#api-versioning-and-changelog)
+- [API version](#api-version)
 
 ## Pack layout
 
@@ -41,15 +41,15 @@ Anything you do not provide falls back to the engine's own shader for that stage
 ```json
 {
   "name": "My Pack", "author": "You", "version": "1.0.0", "description": "Shown in the list",
-  "apiVersion": 2,
+  "apiVersion": 1,
   "capabilities": { "rayTracing": true, "rtTranslucentQuads": false, "upscalerSharpnessScale": 1.0 }
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `apiVersion` | Shaderpack API revision the pack was written for. Missing = 1. A pack that needs a newer revision than the game supports is refused with a message (it never half-loads). Current: **3**. |
-| `capabilities.rayTracing` | `true` builds the terrain acceleration structure (TLAS, within about 64 blocks of the camera) for `RayQuery` in pixel and compute shaders. Unset: inferred from the shader sources (use of `RayQuery`, `TraceHardwareRay`, ...), which is how API 1 packs worked. Declare it explicitly. |
+| `apiVersion` | Shaderpack API revision the pack was written for. Missing = 1. A pack that needs a newer revision than the game supports is refused with a message (it never half-loads). Current: **1**. |
+| `capabilities.rayTracing` | `true` builds the terrain acceleration structure (TLAS, within about 64 blocks of the camera) for `RayQuery` in pixel and compute shaders. Unset: inferred from the shader sources (use of `RayQuery`, `TraceHardwareRay`, ...). Declare it explicitly. |
 | `capabilities.rtTranslucentQuads` | `true` also puts translucent quads (stained glass, water) into the TLAS. Default `false` (solid and cutout quads only). |
 | `capabilities.upscalerSharpnessScale` | Multiplier (0..2) for the game's own upscaler sharpening while the pack is active. Packs with their own sharpen option set this below 1. Default 1. |
 | `capabilities.denoiser` | `"dlss_rr"`: the pack can feed NVIDIA DLSS Ray Reconstruction, see [Denoiser guides](#denoiser-guides-dlss-ray-reconstruction). Default: none (the pack denoises itself). |
@@ -318,26 +318,7 @@ Debug builds only (environment variables, ignored in release builds):
 `RC_SHOT_FREEZE_TIME=<s>` hold `fog.z` still, `RC_SHOT_WETNESS=<0..1>`, `RC_SHOT_RIPPLE="x,z,age,strength;..."`, `RC_SHOT_LENS=<0..1>`,
 `RC_SHOT_BREAK_LIVE="x,y,z,startFrame,crackFrames"` (with `RC_SHOT_LIVE=1` and `RC_SHOT_BURST=N`: cracks the block through `crackFrames` stages from burst frame `startFrame`, then breaks it, to test history invalidation), `RC_SHOT_SWEEP="degPerSec,blocksPerSec"` (pins pitch; `0,0` freezes the camera against mouse drift), `RC_SHOT_FLASH="dx,dy,dz,intensity"`, `RC_SHOT_BIOME=<biome id>` (sky and fog colours of that biome everywhere, to compare Nether biome hazes in one scene), `RC_SHOT_FIXED_BIOME=<biome id>` (with `RC_SHOT_PRESET=single_biome_surface`), `RC_SHOT_LENS=<0..1>` forces the camera lens wetness, `RC_PERF=1` frame timing, `RC_SHOT_UPSCALER=2` (shots default to the upscaler off; 2 = DLSS, needed for Ray Reconstruction), `RC_RR_LOG=1` print Ray Reconstruction status, `RC_RR_OFF=1` force the pack's own denoiser, `RC_RR_NOJITTER=1`, `RECRAFTED_CONFIG=<dir>` separate options/saves/shader cache.
 
-## API versioning and changelog
+## API version
 
-`apiVersion` is a single integer. New engine fields are only ever appended and old fields keep their meaning within a version; a pack
-declaring a version higher than the game's is refused with a clear message.
-
-**API 3**
-- `shaderpack.json` `capabilities.denoiser` (`"dlss_rr"`) and `capabilities.denoiserAfterStage`: opt in to NVIDIA DLSS Ray Reconstruction.
-  Engine-defined `RC_DLSS_RR` (0 / 1, appended to `pack_config.hlsli`), `shaderpack_guides.hlsli` (`RCGuides`, `RC_GUIDE_TARGETS`,
-  `RC_WRITE_GUIDES`, `RCEnvBRDFApprox`), four extra terrain render targets, a jittered `viewProj`, output-resolution stages after the denoiser.
-- `shaderpack.json` `capabilities.meshExpansion`: instanced extra geometry from terrain quads (see [Mesh expansion](#mesh-expansion)).
-- `shaderpack.json` `capabilities.rtEntities`: entity proxy quads in the TLAS, metadata offset by `InstanceID`, `EntityRoot` dwords 30 / 31
-  (see [Entities in the ray scene](#entities-in-the-ray-scene)).
-- `frameConstants.blockEdits[8]`: recent block changes (xyz = block centre, w = time; negative w = a crack stage) so a temporal stage can drop its history there.
-
-**API 2**
-- `shaderpack.json`: `apiVersion`, `capabilities` (`rayTracing`, `rtTranslucentQuads`, `upscalerSharpnessScale`).
-- `materials.json` material table (`frameMeta.w`).
-- Pixel-shader ray tracing: TLAS and quad metadata indices in `rtOrigin.w`; translucent quads on request.
-- `frameMeta.x` surface wetness, `waterEvents[12]`, `weatherA/B/C`, rain heightmap, reserved options `RAIN_STREAKS` and `LENS_DROPS`.
-- Debug hooks listed above.
-
-**API 1** (implicit): composite/final stages, gbuffers replacement stages, `FrameConstants` up to `rtOrigin` (with `rtOrigin.w` as a 0/1
-flag), `recrafted_config.json`, `shaders.properties`, compute stages and `TraceHardwareRay` helpers in `shaderpack.hlsli`.
+`apiVersion` is a single integer. The current version is **1**, and everything on this page is part of it.
+A pack that declares a higher version than the game supports is refused with a message.

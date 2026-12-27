@@ -24,8 +24,8 @@ struct EntityRoot {
     GlintParams glint;  // dwords 20-27, see glint.hlsli
     uint     skyTex;    // dword 28: environment/end_sky.png (the end portal's base layer), heap index of a Texture2DArray
     float    gameTime;  // dword 29: (game time % 24000 + partial tick) / 24000, the `GameTime` global
-    uint     frameConstants; // dword 30 (API 3): heap index of the FrameConstants buffer, 0 in GUI models
-    uint     blockTextures;  // dword 31 (API 3): heap index of the block atlas (Texture2DArray) for alpha-tested shadow rays, 0 if none
+    uint     frameConstants; // dword 30: heap index of the FrameConstants buffer, 0 in GUI models
+    uint     blockTextures;  // dword 31: heap index of the block atlas (Texture2DArray) for alpha-tested shadow rays, 0 if none
 };
 ConstantBuffer<EntityRoot> g_entity : register(b0);
 

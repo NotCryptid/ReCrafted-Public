@@ -2,7 +2,7 @@
 #include "pack_config.hlsli"
 #include "common.hlsli"
 #include "lib/lumina.hlsli"
-#include "shaderpack_guides.hlsli"   // API 3: Ray Reconstruction guide targets (RC_DLSS_RR)
+#include "shaderpack_guides.hlsli"   // Ray Reconstruction guide targets (RC_DLSS_RR)
 
 struct TerrainOut {
     float4 color : SV_Target0;

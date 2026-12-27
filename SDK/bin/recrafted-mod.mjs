@@ -205,7 +205,6 @@ function validateGames(m, dir, errs) {
     if (e.id !== undefined && !validID(e.id)) errs.push(`${at}.id must be lowercase letters, digits, '_' or '-'`);
     validateIcon(e.icon, `${at}.icon`, 2, dir, errs);
     if (isType) {
-      if (e.nether !== undefined && e.nether !== null && !["void", "normal"].includes(e.nether)) errs.push(`${at}.nether must be "void" or "normal"`);
       const generates = e.generator !== undefined && e.generator !== null;
       if (generates) {
         validateTerrain(e, at, errs);
@@ -429,6 +428,16 @@ function writeZip(dir, files, outPath) {
   fs.writeFileSync(outPath, Buffer.concat([...chunks, cenBuf, end]));
 }
 
+// What a mod script really has: modern JavaScript and the globals in recrafted.d.ts. No DOM, no Node ("types": []),
+// and every file is a module, as the game loads them.
+const SCRIPT_OPTIONS = {
+  target: "ES2023",
+  module: "ESNext",
+  moduleDetection: "force",
+  lib: ["ES2023"],
+  types: [],
+};
+
 function cmdInit(rawName, targetDir) {
   if (!rawName || !/^[a-z0-9._-]+$/i.test(rawName)) {
     console.error("Usage: recrafted-mod init <mod-id> [dir]");
@@ -468,25 +477,28 @@ game.on("playerJoin", ({ player }) => {
 `;
   fs.writeFileSync(path.join(dir, "index.js"), entryJS);
 
-  const entryTS = `/// <reference path="../types/recrafted.d.ts" />
-
+  const entryTS = `// Compiling this (tsc -p src) writes ../index.js. Delete the src folder to write plain JavaScript instead.
 game.on("playerJoin", ({ player }) => {
   game.chat.send("[${modID}] Welcome, " + player.name + "!");
 });
 `;
   fs.writeFileSync(path.join(dir, "src", "index.ts"), entryTS);
 
-  const tsconfig = {
-    compilerOptions: {
-      target: "ES2022",
-      module: "ESNext",
-      strict: true,
-      outDir: ".",
-      rootDir: "src",
-    },
-    include: ["src/**/*.ts", "types/**/*.d.ts"],
+  // JavaScript files use jsconfig.json in the project root, TypeScript files the tsconfig.json next to them: an editor
+  // takes the nearest one, and with both in one folder it would ignore the jsconfig.
+  const jsconfig = {
+    // TypeScript 6 is strict unless told otherwise, which plain JavaScript without type comments cannot satisfy.
+    compilerOptions: { ...SCRIPT_OPTIONS, strict: false, noEmit: true },
+    include: ["**/*.js", "types/**/*.d.ts"],
+    exclude: ["node_modules", "src"],
   };
-  fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify(tsconfig, null, 2) + "\n");
+  fs.writeFileSync(path.join(dir, "jsconfig.json"), JSON.stringify(jsconfig, null, 2) + "\n");
+  const tsconfig = {
+    compilerOptions: { ...SCRIPT_OPTIONS, strict: true, rootDir: ".", outDir: ".." },
+    include: ["**/*.ts", "../types/**/*.d.ts"],
+    exclude: ["node_modules"], // the default would exclude outDir, which holds these sources
+  };
+  fs.writeFileSync(path.join(dir, "src", "tsconfig.json"), JSON.stringify(tsconfig, null, 2) + "\n");
   console.log(`Scaffolded Re:Crafted mod '${modID}' in ${dir}`);
 }
 

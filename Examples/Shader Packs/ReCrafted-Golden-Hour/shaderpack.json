@@ -2,7 +2,7 @@
   "name": "Golden Hour",
   "author": "Re:Crafted",
   "version": "1.0.0",
-  "apiVersion": 2,
+  "apiVersion": 1,
   "description": "A one-file example: warm light, soft corners and optional ink outlines.",
   "capabilities": { "rayTracing": false }
 }
