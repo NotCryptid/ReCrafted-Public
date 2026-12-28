@@ -26,7 +26,6 @@ static const float kFaceShade[6]       = { 0.50, 1.00, 0.80, 0.80, 0.60, 0.60 };
 static const float kFaceShadeSmooth[6] = { 0.54, 1.00, 0.83, 0.83, 0.66, 0.66 };
 
 float3 SRGBToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
-int SignExtend5(uint v) { return (v & 16) != 0 ? int(v | 0xFFFFFFE0u) : int(v & 31u); }
 int SignExtend7(uint v) { return (v & 64) != 0 ? int(v | 0xFFFFFF80u) : int(v & 127u); }
 
 // ---- Mesh expansion (shaderpack.json capabilities.meshExpansion) -------------------------------------------------------------------
@@ -66,7 +65,7 @@ VSOut ExpansionVS(uint inst, SectionRecord r, ConstantBuffer<FrameConstants> fra
     bool leaf = LEAF_SPILL && cls == MAT_LEAVES && face < 6;
     if (!blade && !tuft && !leaf) return o;
 
-    float3 subOff = float3(float(SignExtend5((qa.w >> 10) & 31)), float(SignExtend5((qa.w >> 15) & 31)), float(SignExtend5((qa.w >> 20) & 31))) / 32.0;
+    float3 subOff = RCModelOffset(qa.w);
     float3 N0 = face < 6 ? float3(kNormal[face]) : float3(0, 1, 0);
     float3 au = face < 6 ? float3(kAxisU[face]) : float3(1, 0, 0);
     float3 av = face < 6 ? float3(kAxisV[face]) : float3(0, 0, 1);
@@ -121,12 +120,14 @@ VSOut ExpansionVS(uint inst, SectionRecord r, ConstantBuffer<FrameConstants> fra
         float ca = cos(a), sa = sin(a);
         float3 T2 = T * ca + B * sa, B2 = B * ca - T * sa;
         float hs = (0.27 + 0.13 * h3.y) * visL;
+        // Trace the card's sun visibility from its un-swayed anchor so wind motion doesn't
+        // move the ray origin across static RT leaf quads and cause shadow flickering.
+        sunPoint = blockOrigin + ctr + N0 * 0.08;
         float2 wv = LWind(wOrigin + ctr, tt * 1.4) * 0.05;
         ctr.xz += wv;
         bool back = dot(cardN, blockOrigin + ctr) > 0.0;
         uint2 cc = uint2(back ? 1 - c.x : c.x, c.y);
         pos = ctr + T2 * ((float(cc.x) - 0.5) * 2.0 * hs) + B2 * ((float(cc.y) - 0.5) * 2.0 * hs);
-        sunPoint = blockOrigin + ctr + N0 * 0.04;
         c = cc;
         kind = FLAG_LEAFCARD;
     }
@@ -219,7 +220,7 @@ VSOut TerrainVS(uint vid : SV_VertexID, uint inst : SV_InstanceID) {
         lightIndex = c.y == 0 ? c.x : 3 - c.x;
         uint cv = ((lightIndex < 2 ? qb.y : qb.z) >> ((lightIndex & 1) * 12)) & 0xFFF;
         uint ao = cv & 3;
-        float3 subOff = float3(float(SignExtend5((qa.w >> 10) & 31)), float(SignExtend5((qa.w >> 15) & 31)), float(SignExtend5((qa.w >> 20) & 31))) / 32.0;
+        float3 subOff = RCModelOffset(qa.w);
         local = base + subOff + float3(kAxisU[face]) * (float(c.x) * pw) + float3(kAxisV[face]) * (float(c.y) * ph);
         static const uint kFlipU[6] = { 0, 0, 1, 0, 0, 1 };
         static const uint kFlipV[6] = { 1, 0, 1, 1, 1, 1 };
@@ -234,7 +235,7 @@ VSOut TerrainVS(uint vid : SV_VertexID, uint inst : SV_InstanceID) {
         if (back) c.x = 1 - c.x;
         lightIndex = c.y == 0 ? c.x : 3 - c.x;
         bool diagB = face >= 8;
-        float3 subOff = float3(float(SignExtend5((qa.w >> 10) & 31)), float(SignExtend5((qa.w >> 15) & 31)), float(SignExtend5((qa.w >> 20) & 31))) / 32.0;
+        float3 subOff = RCModelOffset(qa.w);
         float along = float(c.x) * pw;
         local = base + subOff + float3(diagB ? pw - along : along, float(c.y) * ph, along);
         f = float2(c.x, 1 - c.y);
@@ -535,7 +536,8 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
         if (FullDetailCovers(frame, frame.cameraBlock.x + int(floor(p.x)), frame.cameraBlock.z + int(floor(p.z)))) discard;
     }
     uint layer = uint(i.uvw.z + 0.5);
-    uint mat = (lod == 0) ? LMaterial(frame, layer) : MAT_STANDARD;
+    uint mat = LMaterial(frame, layer);
+    if (lod != 0 && mat != MAT_SNOW) mat = MAT_STANDARD;   // distant snow keeps the near snow's brightness
     bool bladeCard = (i.flags & FLAG_BLADE) != 0u;
     bool leafCard = (i.flags & FLAG_LEAFCARD) != 0u;
     bool card = bladeCard || leafCard;
@@ -583,8 +585,14 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     }
     LLight key = LKeyLight(frame);
     float frameIdx = frame.prevCamDelta.w;
-    // Stable per-pixel base pattern (interleaved gradient noise) shifted per frame by golden-ratio sequences: converges quickly
+    // Stable per-pixel base pattern (interleaved gradient noise).
+    // When RC_DLSS_RR is active, shift per frame by golden-ratio sequences for the neural denoiser.
+    // Without RR (e.g. iOS), keep leaves/cards temporally locked so shadow and AO rays never flicker.
+#if RC_DLSS_RR
     float seqT = clump ? 0.0 : frameIdx;
+#else
+    float seqT = (clump || card || mat == MAT_LEAVES || mat == MAT_PLANT) ? 0.0 : frameIdx;
+#endif
     float noise = frac(LIGN(i.position.xy, 0.0) + seqT * 0.61803398875);
     float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + seqT * 0.75487766625);
     float t = frame.fog.z;
@@ -607,6 +615,7 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
         case MAT_CLOTH:    bump = 0.45; break;
         case MAT_WOOD:     bump = 1.15; break;
         case MAT_GRANULAR: bump = 1.5; break;
+        case MAT_SNOW:     bump = 0.35; break;
         case MAT_EMISSIVE: {
             bump = 0.3;
             emissive = (dim == 1u && NETHER_ATMOSPHERE) ? 4.2 : 2.6;
@@ -633,6 +642,20 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
         bump *= 1.0 - smoothstep(8.0, 30.0, i.dist);
         Nb = ReliefNormal(N, i.uvw.xy, layer, bump, cavity);
         albedo *= 1.0 + (cavity - 0.4) * 0.10 * saturate(bump);
+    }
+    if (mat == MAT_SNOW) {
+        // Vanilla snow is nearly pure white: in sunlight it clips to a flat sheet. Keep it under the shoulder and give it soft drifts that run
+        // across block edges, so it catches the light like a surface.
+        albedo = lerp(float3(LLuma(albedo), LLuma(albedo), LLuma(albedo)), albedo, 0.6) * float3(0.60, 0.63, 0.67);
+        if (N.y > 0.7) {
+            float2 sp = i.worldPos.xz;
+            float df = 1.0 - smoothstep(40.0, 110.0, i.dist);
+            float d0 = LNoise3(float3(sp.x * 0.33, 2.0, sp.y * 0.47)) + 0.45 * LNoise3(float3(sp.x * 1.1, 7.0, sp.y * 1.5));
+            float dx = LNoise3(float3((sp.x + 0.3) * 0.33, 2.0, sp.y * 0.47)) + 0.45 * LNoise3(float3((sp.x + 0.3) * 1.1, 7.0, sp.y * 1.5));
+            float dz = LNoise3(float3(sp.x * 0.33, 2.0, (sp.y + 0.3) * 0.47)) + 0.45 * LNoise3(float3(sp.x * 1.1, 7.0, (sp.y + 0.3) * 1.5));
+            Nb = normalize(Nb + float3(d0 - dx, 0.0, d0 - dz) * (1.5 * df));
+            albedo *= lerp(1.0, 0.90 + 0.14 * d0 / 1.45, df);
+        }
     }
     if (mat == MAT_GRASS && lod == 0 && N.y > 0.5 && !bladeCard) {
 #if GRASS_BLADES
