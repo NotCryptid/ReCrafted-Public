@@ -253,49 +253,260 @@ float LNoise3(float3 p) {
                 lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
 }
 
-/// The End: a near-black void with sparse white stars, a huge dim gas giant with a thin bright limb, and a warm grey haze band on the
-/// horizon (the planet's ring system seen edge-on) that fades the distant islands into the dark.
-float3 LEndSky(float3 d, bool withStars) {
-    float3 P = L_END_PLANET_DIR;
-    float3 col = float3(0.0035, 0.0035, 0.0055);
+/// Analytic blackbody-like tint for a relativistic accretion disk (t = 0 hot inner ISCO -> 1 cool outer edge).
+float3 LDiskColor(float t) {
+    float3 hot = float3(1.85, 1.55, 1.15);
+    float3 mid = float3(1.25, 0.56, 0.16);
+    float3 outer = float3(0.28, 0.055, 0.015);
+    return t < 0.35 ? lerp(hot, mid, t / 0.35) : lerp(mid, outer, saturate((t - 0.35) / 0.65));
+}
 
-    // horizon haze band (ring plane edge-on): bright, warm grey, streaked horizontally
-    float streak = 0.86 + 0.14 * sin(d.y * 140.0 + LNoise3(float3(d.y * 30.0, 0.0, 0.0)) * 5.0);
-    float band = exp(-abs(d.y - 0.015) * 11.0) * smoothstep(-0.18, 0.0, d.y);
-    col += float3(0.46, 0.41, 0.33) * band * streak * 0.52;
-    col += float3(0.10, 0.09, 0.075) * exp(-max(d.y, 0.0) * 2.6) * 0.5;
+/// Real-time Gargantua-style black hole (James et al. 2015 / Schwarzschild lensing approximation):
+/// - Pure shadow inside the critical impact parameter b_c = (3*sqrt(3)/2) * r_s
+/// - Thin bright photon ring at the shadow boundary
+/// - Tilted accretion disk with Keplerian shear (omega ~ r^-3/2), radial temperature falloff, and relativistic Doppler beaming
+/// - Bent upper & lower lensed arches imaging the far side of the disk via closed-form deflection
+float4 LEndBlackHole(float3 d, float3 center) {
+    float cosA = dot(d, center);
+    if (cosA < 0.45) return float4(0.0, 0.0, 0.0, 0.0);
 
-    if (withStars) {
-        float3 st = LEndStars(d);
-        float g = LLuma(st);
-        col += (float3(g, g, g) * 0.85 + st * 0.15) * 1.7 * saturate(1.0 - band * 2.0);
-    }
+    // Local orthonormal frame around the black hole with a slight cinematic tilt (matches Interstellar).
+    float3 worldUp = abs(center.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    float3 right0 = normalize(cross(worldUp, center));
+    float3 up0 = cross(center, right0);
+    float tilt = 0.24;
+    float ct = cos(tilt), st = sin(tilt);
+    float3 bx = right0 * ct + up0 * st;
+    float3 by = -right0 * st + up0 * ct;
 
-    // planet: translucent, dim disc that tints what lies behind it, plus a thin bright rim on the sun-facing limb
-    float cosA = dot(d, P);
-    const float R = 0.43;
-    float sinR = sin(R);
-    float3 x = d - P * cosA;
-    float sinA = length(x);
-    float ang = acos(clamp(cosA, -1.0, 1.0));
-    float3 Lp = normalize(float3(0.75, 0.25, -0.2));
-    if (cosA > 0.0) {
-        float rel = ang / R;
-        if (rel < 1.0) {
-            float nz = sqrt(saturate(1.0 - (sinA * sinA) / (sinR * sinR)));
-            float3 n = normalize(x / sinR - P * nz);
-            float lit = saturate(dot(n, Lp) * 0.5 + 0.5);
-            float3 body = float3(0.085, 0.078, 0.066) * (0.55 + 0.9 * lit);
-            body += float3(0.07, 0.065, 0.055) * (1.0 - nz) * lit;
-            col = lerp(col * 0.55, body + col * 0.3, 0.88);
-            // atmospheric limb
-            float limb = smoothstep(0.90, 1.0, rel);
-            col += float3(0.55, 0.57, 0.65) * limb * (0.15 + 0.85 * saturate(dot(normalize(x + 1e-6), Lp.xyz) * 0.5 + 0.5)) * 0.55;
-        } else {
-            float o = ang - R;
-            col += float3(0.5, 0.52, 0.6) * exp(-o * 90.0) * 0.12;
+    // Project view direction onto tangent plane (impact parameter coordinates).
+    float2 p = float2(dot(d, bx), dot(d, by)) / max(cosA, 0.25);
+    float b = length(p);
+    const float bShadow = 0.078;          // critical shadow radius
+    const float rDiskIn = bShadow * 1.12;
+    const float rDiskOut = bShadow * 3.85;
+    if (b > rDiskOut * 1.25) return float4(0.0, 0.0, 0.0, 0.0);
+
+    float3 col = float3(0.0, 0.0, 0.0);
+    float alpha = 0.0;
+
+    // 1. Equatorial primary accretion disk (seen almost edge-on, inclined ~10 deg).
+    const float incl = 0.175;
+    float2 pDisk = float2(p.x, p.y / incl);
+    float rP = length(pDisk);
+    bool inFront = p.y < 0.0;
+    if (rP > rDiskIn * 0.92 && rP < rDiskOut) {
+        float tR = saturate((rP - rDiskIn) / (rDiskOut - rDiskIn));
+        float ang = atan2(pDisk.y, pDisk.x);
+        float kepler = ang + 1.8 * pow(max(rP / rDiskIn, 0.5), -1.5);
+        float streak = 0.62 + 0.38 * LNoise3(float3(rP * 38.0, kepler * 2.2, 0.7));
+        streak *= 0.78 + 0.22 * sin(rP * 190.0 + kepler * 3.0);
+        // Relativistic Doppler beaming: approaching side (p.x < 0) brighter & hotter, receding side dimmer & redder.
+        float vBeta = 0.42 * pow(max(rP / rDiskIn, 1.0), -0.5) * (-p.x / max(rP, 1e-4));
+        float beam = pow(clamp(1.0 + vBeta, 0.35, 1.65), 2.35);
+        float radialFade = smoothstep(rDiskIn * 0.92, rDiskIn * 1.08, rP) * (1.0 - smoothstep(0.55, 1.0, tR));
+        float dens = radialFade * streak;
+        float3 dcol = LDiskColor(saturate(tR - vBeta * 0.22)) * beam * (0.95 + 0.85 * (1.0 - tR));
+        // Back half is occluded by the black hole shadow.
+        if (inFront || b >= bShadow) {
+            col += dcol * dens;
+            alpha = saturate(alpha + dens * 0.92);
         }
     }
+
+    // 2. Gravitationally lensed upper & lower arches (far side of the disk bent over/under the shadow).
+    if (b >= bShadow * 0.98) {
+        // Closed-form Schwarzschild deflection approximation: alpha(b) ~ 2*rs/b + (15*pi/16)*(rs/b)^2
+        float rs = bShadow / 2.598;       // r_s = b_c / (3*sqrt(3)/2)
+        float u = rs / max(b, bShadow * 0.98);
+        float defl = 2.0 * u + 2.945 * u * u;
+        float rLensed = b * (1.0 + defl * 0.55);
+        float archBand = smoothstep(bShadow * 0.98, bShadow * 1.06, b)
+                       * (1.0 - smoothstep(bShadow * 1.18, bShadow * 2.15, b));
+        // Arches fade cleanly near the horizontal midline where they merge into the primary disk.
+        float archMask = smoothstep(0.05, 0.38, abs(p.y) / max(b, 1e-4)) * archBand;
+        if (archMask > 0.002 && rLensed < rDiskOut * 1.15) {
+            float tL = saturate((rLensed - bShadow * 1.02) / (rDiskOut * 0.72));
+            float angL = atan2(p.y, p.x);
+            float streakL = 0.65 + 0.35 * LNoise3(float3(b * 90.0, angL * 3.0, 2.3));
+            float vBetaL = 0.38 * pow(max(b / bShadow, 1.0), -0.5) * (-p.x / max(b, 1e-4));
+            float beamL = pow(clamp(1.0 + vBetaL, 0.38, 1.6), 2.1);
+            float3 lcol = LDiskColor(saturate(tL * 0.85 - vBetaL * 0.2)) * beamL * 1.15;
+            float lAlpha = archMask * streakL * (1.0 - tL * 0.75);
+            col += lcol * lAlpha * (inFront ? 0.45 : 1.0);
+            alpha = saturate(alpha + lAlpha * (inFront ? 0.35 : 0.85));
+        }
+    }
+
+    // 3. Event horizon shadow & ultra-thin photon ring at b_shadow.
+    if (b < bShadow) {
+        // Keep the front equatorial disk visible across the middle of the shadow.
+        float frontKeep = inFront ? saturate(alpha) : 0.0;
+        col *= frontKeep;
+        alpha = 1.0;
+    }
+    float photonRing = exp(-abs(b - bShadow) * 165.0) * (b >= bShadow * 0.96 ? 1.0 : 0.35);
+    col += float3(1.5, 1.25, 0.85) * photonRing * 1.35;
+    alpha = saturate(alpha + photonRing * 0.75);
+
+    // Subtle soft gravitational glow around the Einstein ring.
+    float halo = exp(-max(b - bShadow, 0.0) * 18.0) * smoothstep(bShadow * 0.98, bShadow * 1.12, b);
+    col += float3(0.85, 0.50, 0.22) * halo * 0.16;
+
+    return float4(col, alpha);
+}
+
+/// Evaluates Saturn-style ring optical depth & icy-gold color at radius `rNorm` (1.0 = planet radius).
+/// Includes the C ring, dense B ring, sharp Cassini Division, A ring, Encke Gap, and faint F ring.
+float4 LSaturnRing(float rNorm) {
+    if (rNorm < 1.24 || rNorm > 2.42) return float4(0.0, 0.0, 0.0, 0.0);
+    float ringlets = 0.78 + 0.14 * sin(rNorm * 165.0) + 0.08 * sin(rNorm * 410.0 + 1.3);
+    float density = 0.0;
+    float3 tint = float3(0.82, 0.75, 0.62);
+
+    // C Ring (inner dusky slate)
+    float cRing = smoothstep(1.24, 1.32, rNorm) * (1.0 - smoothstep(1.50, 1.54, rNorm));
+    // B Ring (bright dense icy-gold main ring)
+    float bRing = smoothstep(1.52, 1.56, rNorm) * (1.0 - smoothstep(1.93, 1.96, rNorm));
+    // A Ring (warm cream) with Encke Gap at r ~ 2.24
+    float aRing = smoothstep(2.04, 2.08, rNorm) * (1.0 - smoothstep(2.30, 2.34, rNorm));
+    float encke = 1.0 - exp(-pow((rNorm - 2.245) / 0.012, 2.0)) * 0.92;
+    aRing *= encke;
+    // F Ring (thin outer wisp)
+    float fRing = exp(-pow((rNorm - 2.385) / 0.012, 2.0)) * 0.45;
+
+    density = cRing * 0.24 + bRing * 0.88 + aRing * 0.56 + fRing;
+    tint = lerp(float3(0.46, 0.44, 0.42), float3(0.92, 0.84, 0.68), bRing);
+    tint = lerp(tint, float3(0.76, 0.72, 0.64), aRing * 0.75);
+    density = saturate(density * ringlets);
+    return float4(tint, density);
+}
+
+/// The End: deep void with gravitationally lensed stars, a Saturn-style banded gas giant with tilted multi-band
+/// rings (Cassini Division + Encke Gap + mutual planet/ring shadows), and an Interstellar-inspired Gargantua black hole.
+float3 LEndSky(float3 d, bool withStars) {
+    float3 P = L_END_PLANET_DIR;
+    float3 B = normalize(float3(-0.56, 0.30, 0.77));   // Gargantua black hole across the sky from Saturn
+    float3 col = float3(0.0028, 0.0030, 0.0052);
+
+    // Subtle cosmic dust / horizon band.
+    float streak = 0.86 + 0.14 * sin(d.y * 140.0 + LNoise3(float3(d.y * 30.0, 0.0, 0.0)) * 5.0);
+    float band = exp(-abs(d.y - 0.015) * 14.0) * smoothstep(-0.16, 0.0, d.y);
+    col += float3(0.32, 0.28, 0.24) * band * streak * 0.28;
+
+    // Stars with subtle gravitational deflection around the black hole.
+    if (withStars) {
+        float3 sd = d;
+        float bDot = dot(d, B);
+        if (bDot > 0.75) {
+            float3 off = d - B * bDot;
+            float r = length(off);
+            const float bS = 0.078;
+            if (r > bS * 0.95) {
+                float rs = bS / 2.598;
+                float defl = 1.6 * (rs / max(r, bS));
+                sd = normalize(d - normalize(off + 1e-6) * defl * 0.055);
+            }
+        }
+        float3 st = LEndStars(sd);
+        float g = LLuma(st);
+        col += (float3(g, g, g) * 0.82 + st * 0.18) * 1.9 * saturate(1.0 - band * 1.5);
+    }
+
+    // Gargantua black hole.
+    float4 bh = LEndBlackHole(d, B);
+    col = lerp(col, bh.rgb, bh.a);
+
+    // Saturn-like ringed gas giant.
+    float3 Lp = normalize(float3(0.76, 0.28, -0.22));
+    // Tilted planet/ring frame (planet spin axis ~26.7 deg).
+    float3 axis = normalize(float3(-0.28, 0.89, 0.36));
+    float3 rX = normalize(cross(axis, float3(0.0, 0.0, 1.0) + float3(0.01, 0.0, 0.0)));
+    float3 rZ = cross(axis, rX);
+    const float R = 0.30;
+    float sinR = sin(R);
+    float distCenter = 1.0 / sinR;             // planet center distance in units of planet radius = 1.0
+    float3 center = P * distCenter;
+
+    // Analytic ray-sphere intersection (planet radius = 1).
+    float bSph = dot(-center, d);
+    float cSph = dot(center, center) - 1.0;
+    float disc = bSph * bSph - cSph;
+    bool hitPlanet = disc > 0.0 && bSph > 0.0;
+    float tPlanet = hitPlanet ? (-bSph - sqrt(max(disc, 0.0))) : 1e9;
+
+    // Analytic ray-plane intersection with the equatorial ring plane (normal = axis).
+    float denom = dot(d, axis);
+    bool hitRingPlane = abs(denom) > 1e-4;
+    float tRing = hitRingPlane ? dot(center, axis) / denom : -1.0;
+    float4 ringRes = float4(0.0, 0.0, 0.0, 0.0);
+    if (hitRingPlane && tRing > 0.0) {
+        float3 hitR = d * tRing - center;
+        float rNorm = length(hitR);
+        float4 rg = LSaturnRing(rNorm);
+        if (rg.a > 0.002) {
+            // Planet-on-ring shadow (ray from hitR toward Lp against unit sphere at origin).
+            float sb = dot(hitR, Lp);
+            float sc = dot(hitR, hitR) - 1.0;
+            float sDisc = sb * sb - sc;
+            float rShadow = (sb < 0.0 && sDisc > 0.0) ? 0.08 : 1.0;
+            // Subtle phase brightening near opposition.
+            float phase = 0.85 + 0.25 * saturate(dot(d, Lp) * 0.5 + 0.5);
+            ringRes = float4(rg.rgb * rShadow * phase * 0.88, rg.a);
+        }
+    }
+
+    // Back half of the rings (behind the planet).
+    if (ringRes.a > 0.002 && tRing > tPlanet) {
+        col = lerp(col, ringRes.rgb, ringRes.a * 0.92);
+    }
+
+    if (hitPlanet) {
+        float3 pHit = d * tPlanet - center;
+        float3 n = normalize(pHit);
+        // Planet latitude/longitude in Saturn's tilted frame for zonal jet bands & eddies.
+        float lat = asin(clamp(dot(n, axis), -1.0, 1.0));
+        float lon = atan2(dot(n, rZ), dot(n, rX));
+        float eddy = LNoise3(float3(lon * 2.5, lat * 9.0, 1.7)) * 0.55 + LNoise3(float3(lon * 6.0, lat * 18.0, 4.1)) * 0.45;
+        float jetLat = lat + (eddy - 0.5) * 0.065;
+        float bands = 0.5 + 0.5 * sin(jetLat * 26.0) * 0.55 + 0.5 * sin(jetLat * 54.0 + eddy * 2.0) * 0.25;
+        float3 cCream = float3(0.76, 0.67, 0.48);
+        float3 cOchre = float3(0.56, 0.44, 0.27);
+        float3 cPolar = float3(0.32, 0.34, 0.38);
+        float3 albedo = lerp(cOchre, cCream, saturate(bands));
+        albedo = lerp(albedo, cPolar, smoothstep(0.95, 1.38, abs(lat)));
+
+        // Ring-on-planet shadow: trace from pHit toward Lp to the ring plane.
+        float pRingShadow = 1.0;
+        float sdDen = dot(Lp, axis);
+        if (abs(sdDen) > 1e-4) {
+            float stP = -dot(pHit, axis) / sdDen;
+            if (stP > 0.0) {
+                float rSh = length(pHit + Lp * stP);
+                pRingShadow = 1.0 - LSaturnRing(rSh).a * 0.86;
+            }
+        }
+
+        // Lambert + soft atmospheric terminator + Rayleigh limb scattering.
+        float ndl = saturate(dot(n, Lp));
+        float wrap = smoothstep(-0.18, 0.85, dot(n, Lp));
+        float3 body = albedo * (0.04 + 0.96 * (ndl * 0.72 + wrap * 0.28) * pRingShadow);
+        float fres = pow(saturate(1.0 - max(dot(n, -d), 0.0)), 3.2);
+        body += float3(0.52, 0.58, 0.74) * fres * (0.12 + 0.88 * wrap) * 0.48;
+        col = body;
+    } else if (dot(d, P) > 0.0) {
+        // Soft atmospheric halo just outside the planet limb.
+        float ang = acos(clamp(dot(d, P), -1.0, 1.0));
+        if (ang > R) {
+            col += float3(0.45, 0.50, 0.65) * exp(-(ang - R) * 85.0) * 0.14;
+        }
+    }
+
+    // Front half of the rings (in front of the planet).
+    if (ringRes.a > 0.002 && tRing <= tPlanet) {
+        col = lerp(col, ringRes.rgb, ringRes.a * 0.92);
+    }
+
     return col;
 }
 
