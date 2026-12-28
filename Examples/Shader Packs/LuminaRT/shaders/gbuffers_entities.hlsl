@@ -35,6 +35,8 @@ struct EVertex {
     uint  color;        // RGBA8, r in the low byte, sRGB-encoded
     uint  tex;          // heap index of a Texture2DArray
     uint  flags;        // bit 0 textured
+    float dx, dy, dz;   // displacement since the previous frame (unused here, but part of the 48-byte stride)
+    uint  mask;         // heap index of the dissolve mask (flags bit 16)
 };
 
 struct EntityOut {
@@ -45,6 +47,7 @@ struct EntityOut {
     nointerpolation uint flags : TEXCOORD2;
     float4 clip     : TEXCOORD3;
     float3 relPos   : TEXCOORD4;   // camera-relative world position
+    nointerpolation uint mask : TEXCOORD5;
 };
 
 static const uint kCorner[6] = { 0, 1, 2, 2, 3, 0 };
@@ -69,6 +72,7 @@ EntityOut EntityVS(uint vid : SV_VertexID) {
     o.color = c;
     o.tex = v.tex;
     o.flags = v.flags;
+    o.mask = v.mask;
     o.clip = o.position;
     o.relPos = float3(v.x, v.y, v.z);
     return o;
@@ -110,6 +114,20 @@ float3 EndPortalColor(float4 clip, uint portalTex, uint skyTex, float gameTime, 
     return saturate(color);
 }
 
+// Hurt / death red (flag bit 4) and the primed creeper's white flash (bit 5, strength in bits 12-15), mixed in gamma space like vanilla's
+// OverlayTexture and scaled by the light baked into the vertex colour. Same as EntityApplyOverlay in the engine's entity.hlsl.
+float3 EntityApplyOverlay(float3 rgb, float3 vertexRgb, uint flags) {
+    bool srgb = (g_entity.srgbOut & 1) != 0;
+    float3 g = srgb ? EntityLinearToSrgb(saturate(rgb)) : rgb;
+    float light = max(vertexRgb.r, max(vertexRgb.g, vertexRgb.b));
+    if (srgb) light = EntityLinearToSrgb(float3(saturate(light), 0, 0)).r;
+    float3 oc = float3(1, 1, 1);
+    float a = 1.0 - float((flags >> 12) & 15) / 15.0 * 0.75;
+    if ((flags & 16) != 0) { oc = float3(1, 0, 0); a = 178.0 / 255.0; }
+    g = lerp(oc * light, g, a);
+    return srgb ? EntitySrgbToLinear(g) : g;
+}
+
 // Brightness factor from the ray-traced scene for an opaque entity fragment (1 = the vertex lighting as is). Entities have no normals,
 // so the surface normal comes from the screen-space derivatives of the position. With capabilities.rtEntities the rays also see
 // other entities; the origin is lifted off the surface so a model never shadows itself.
@@ -146,18 +164,38 @@ float EntityRTLight(EntityOut i) {
 
 [RootSignature(RC_ROOTSIG)]
 float4 EntityPS(EntityOut i) : SV_Target0 {
+    if ((g_entity.srgbOut & 128) != 0) {
+        // Glow outline silhouette: every opaque texel becomes the outline colour in the vertex colour.
+        float ta = i.color.a;
+        if (i.flags & 1) {
+            Texture2DArray<float4> tx = ResourceDescriptorHeap[NonUniformResourceIndex(i.tex)];
+            ta *= tx.Sample(g_pointWrap, float3(i.uv, 0)).a;
+        }
+        if (ta < 0.1) discard;
+        return float4(i.color.rgb, 1.0);
+    }
     if ((g_entity.srgbOut & 96) != 0) {
         float3 g = EndPortalColor(i.clip, i.tex, g_entity.skyTex, g_entity.gameTime, (g_entity.srgbOut & 64) != 0 ? 16 : 15);
         return float4((g_entity.srgbOut & 1) != 0 ? EntitySrgbToLinear(g) : g, 1.0);
     }
     float4 c = i.color;
+    if (i.flags & 65536) {
+        // The dying dragon: dragon_exploding.png eats the model as the vertex alpha falls, the rest stays solid.
+        Texture2DArray<float4> dm = ResourceDescriptorHeap[NonUniformResourceIndex(i.mask)];
+        if (c.a < dm.Sample(g_pointWrap, float3(i.uv, 0)).a) discard;
+        c.a = 1.0;
+    }
     if (i.flags & 1) {
         Texture2DArray<float4> t = ResourceDescriptorHeap[NonUniformResourceIndex(i.tex)];
         c *= t.Sample(g_pointWrap, float3(i.uv, 0));
     }
+    // Bit 11, the solid part of a translucent quad (cutout pass): only its fully opaque texels, the blended pass draws the rest.
+    if ((i.flags & 2048) != 0 && (g_entity.srgbOut & 12) == 0 && c.a < 0.996) discard;
+    if ((i.flags & 48) != 0) c.rgb = EntityApplyOverlay(c.rgb, i.color.rgb, i.flags);
     if ((g_entity.srgbOut & 8) != 0) {
         // Glint draw (additive blend): only where the base texel passes the cutout.
         if (c.a < 0.1) discard;
+        if ((i.flags & 1024) != 0) return float4(c.rgb * i.color.a, 1.0);   // energy swirl (the wither's power layer)
         uint kind = (i.flags >> 8) & 3;
         float3 add = kind == 2 ? GlintAdd(g_entity.glint, g_entity.glint.armorTex, i.uv, 0.16)
                    : kind == 3 ? GlintAdd(g_entity.glint, g_entity.glint.itemTex, i.uv, 0.5)
@@ -182,6 +220,12 @@ float4 EntityPS(EntityOut i) : SV_Target0 {
     if ((g_entity.srgbOut & 4) != 0) {
         // Weather: ordinary alpha blending.
         if (c.a < 0.004) discard;
+        if (g_entity.frameConstants != 0u && c.r > c.b * 0.8) {
+            // snowflakes (the rain texture is blue): white, lit by the sky
+            ConstantBuffer<FrameConstants> wf = ResourceDescriptorHeap[g_entity.frameConstants];
+            float3 lit = LAmbient(float3(0, 1, 0), wf, LKeyLight(wf)) * 1.6 + 0.02;
+            return float4(LLuma(c.rgb) * lit / L_SCENE_K, c.a * 0.85);
+        }
         // rain / snow streaks: softer and less saturated than vanilla's flat blue so a downpour reads as mist, not noise
         float l = dot(c.rgb, float3(0.3, 0.59, 0.11));
         return float4(lerp(float3(l, l, l), c.rgb, 0.45) * (0.42 / 4.0), c.a * 0.8);   // /4 = L_SCENE_K

@@ -97,8 +97,8 @@ float3 LAtmosphere(float3 rd, float3 sd, int nv, int nl, float aerosol) {
     rd = normalize(float3(rd.x, max(rd.y, 0.004), rd.z));
     float tmax = LRaySphere(ro, rd, L_RA).y;
     float betaM = 21e-6 * aerosol;
-    float odR = 0.0, odM = 0.0, odO = 0.0;
-    float3 sumR = 0.0, sumM = 0.0;
+    float3 sumR = 0.0, sumM = 0.0, sumMS = 0.0;
+    float3 trans = 1.0;   // transmittance from the viewer to the start of the segment
     float mu = dot(rd, sd);
     [loop]
     for (int i = 0; i < nv; i++) {
@@ -111,9 +111,6 @@ float3 LAtmosphere(float3 rd, float3 sd, int nv, int nl, float aerosol) {
         float hr = exp(-h / L_HR) * seg;
         float hm = exp(-h / L_HM) * seg;
         float ho = max(0.0, 1.0 - abs(h - 25000.0) / 15000.0) * seg;
-        odR += hr;
-        odM += hm;
-        odO += ho;
         float tl = LRaySphere(p, sd, L_RA).y;
         float sl = tl / float(nl);
         float olR = 0.0, olM = 0.0, olO = 0.0;
@@ -126,16 +123,25 @@ float3 LAtmosphere(float3 rd, float3 sd, int nv, int nl, float aerosol) {
             olM += exp(-hl / L_HM) * sl;
             olO += max(0.0, 1.0 - abs(hl - 25000.0) / 15000.0) * sl;
         }
+        // Integrate the segment analytically: a horizon segment is optically thick, and charging every sample the segment's whole extinction
+        // left the horizon and the distance fog dark and greenish.
+        float3 segOD = L_BETA_R * hr + betaM * 1.1 * hm + L_BETA_O * ho;
+        float3 segT = exp(-segOD);
+        float3 w = trans * (1.0 - segT) / max(segOD, 1e-7);
         if (!blocked) {
-            float3 att = exp(-(L_BETA_R * (odR + olR) + betaM * 1.1 * (odM + olM) + L_BETA_O * (odO + olO)));
+            float3 att = w * exp(-(L_BETA_R * olR + betaM * 1.1 * olM + L_BETA_O * olO));
             sumR += hr * att;
             sumM += hm * att;
         }
+        sumMS += (L_BETA_R * hr + betaM * hm) * w;
+        trans *= segT;
     }
     float g = 0.72;
     float phaseR = 3.0 / (16.0 * L_PI) * (1.0 + mu * mu);
     float phaseM = 3.0 / (8.0 * L_PI) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-    return sumR * L_BETA_R * phaseR + sumM * betaM * phaseM;
+    // light scattered more than once: isotropic, sky-blue, follows the sun's height
+    float3 ms = sumMS * float3(0.55, 0.78, 1.0) * 0.016 * smoothstep(-0.10, 0.35, sd.y);
+    return sumR * L_BETA_R * phaseR + sumM * betaM * phaseM + ms;
 }
 
 /// Sun light that reaches the ground after Rayleigh/Mie extinction (orange-red toward the horizon). Not normalised.
@@ -329,6 +335,19 @@ float3 LSky(float3 d, ConstantBuffer<FrameConstants> frame, int nv, int nl) {
     float l = LLuma(col);
     col = lerp(float3(l, l * 1.02, l * 1.06) * 0.7, col, lerp(0.35, 1.0, rain));
     col /= 1.0 + 0.3 * LLuma(col);   // soft shoulder: the aureole stays bright without swallowing the frame
+    // Vivid cobalt sky on clear days, deep indigo-to-amber gradient at sunset.
+    float clearDay = saturate(rain) * smoothstep(-0.05, 0.22, sun.y);
+    if (clearDay > 0.001) {
+        float zenith = saturate(d.y);
+        float3 azureZenith = float3(0.06, 0.30, 1.02);
+        float3 skyHorizon = float3(0.42, 0.70, 1.10);
+        float3 clearTint = lerp(skyHorizon, azureZenith, pow(zenith, 0.52));
+        float lumC = max(LLuma(col), 0.18);
+        float3 blueSky = clearTint * lumC * 1.24;
+        col = lerp(col, max(col, blueSky), clearDay * (0.58 + 0.30 * zenith));
+        float lc = LLuma(col);
+        col = lerp(float3(lc, lc, lc), col, 1.0 + 0.42 * clearDay);
+    }
     return col;
 }
 
@@ -413,7 +432,7 @@ float LVanillaFog(float dist, ConstantBuffer<FrameConstants> frame) {
 
 static const uint MAT_STANDARD = 0, MAT_GRASS = 1, MAT_LEAVES = 2, MAT_PLANT = 3, MAT_OBSIDIAN = 4, MAT_METAL = 5, MAT_POLISHED = 6,
                   MAT_GLASS = 7, MAT_ICE = 8, MAT_WATER = 9, MAT_CLOTH = 10, MAT_WOOD = 11, MAT_GRANULAR = 12, MAT_EMISSIVE = 13, MAT_STONE = 14,
-                  MAT_TUFT = 15, MAT_TALLGRASS = 16;
+                  MAT_TUFT = 15, MAT_TALLGRASS = 16, MAT_SNOW = 17;
 bool LIsPlantClass(uint c) { return c == MAT_PLANT || c == MAT_TUFT || c == MAT_TALLGRASS; }
 
 uint LMaterial(ConstantBuffer<FrameConstants> frame, uint layer) {

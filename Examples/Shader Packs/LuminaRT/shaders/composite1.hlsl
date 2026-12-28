@@ -73,14 +73,18 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
     float4 srcc = SampleColortex(g_comp.inTex, i.uv);
     float3 col = srcc.rgb;
     float depth = SampleDepth(i.uv);
-    if (depth <= 0.0001) return float4(max(col, 0.0), 0.0);     // sky: nothing to reproject (alpha 0 marks it in the history)
-
-    float3 relPos = ReconstructRelPos(i.uv, depth, frame);
+    // Sky and clouds: a cloud's depth is the noisy mean of a jittered march, so the surface test below would throw its history away every
+    // frame and leave the march's dither pattern on screen. They are so far away that only the camera's rotation matters.
+    bool skyPix = depth <= 0.0001;
+    float3 relPos = skyPix ? ReconstructWorldDir(i.uv, frame) * 1000.0 : ReconstructRelPos(i.uv, depth, frame);
     float dist = length(relPos);
+    bool far = skyPix || srcc.a > 0.004;
 
 // With NVIDIA DLSS Ray Reconstruction (RC_DLSS_RR) the denoising and temporal accumulation already happened
 // after raytrace.hlsl: this stage then only passes the colour (and the surface distance alpha) through.
-#if TEMPORAL_DENOISE && !RC_DLSS_RR
+// On Metal without RR (RC_METAL), per-frame noise is already disabled so skip the recursive Catmull-Rom
+// history feedback loop (which otherwise ghosts/flickers and wastes bandwidth on mobile GPUs).
+#if TEMPORAL_DENOISE && !RC_DLSS_RR && !defined(RC_METAL)
     float histTrust = 0.0;
     if ((g_comp.flags & 2) != 0) {
         float2 prevUV = ReprojectPrevUV(relPos, frame);
@@ -103,6 +107,7 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
             float expectedDist = length(relPos - frame.prevCamDelta.xyz);
             float depthErr = abs(hist.a - expectedDist) / max(expectedDist, 0.5);
             float same = (hist.a > 0.0) ? 1.0 - smoothstep(0.025, 0.07, depthErr) : 0.0;   // same surface as last frame?
+            if (far) same = (hist.a <= 0.0 || hist.a > 90.0) ? 1.0 : 0.0;
             float3 histYC = clamp(ToYCoCg(max(hist.rgb, 0.0)), lo, hi);
 
             float3 sunD = normalize(frame.sun.xyz);
@@ -114,7 +119,7 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
         }
     }
     // Pixels without trustworthy history keep only their own, noisy, samples: smooth them over the neighbours that lie on the same surface.
-    if (histTrust < 0.98) {
+    if (histTrust < 0.98 && !skyPix) {
         float2 tx = float2(g_comp.invW, g_comp.invH);
         float3 acc = col;
         float wsum = 1.0;
@@ -136,5 +141,5 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
         col = lerp(col, acc / wsum, (1.0 - histTrust) * 0.7);
     }
 #endif
-    return float4(max(col, 0.0), dist);
+    return float4(max(col, 0.0), skyPix ? 0.0 : dist);
 }

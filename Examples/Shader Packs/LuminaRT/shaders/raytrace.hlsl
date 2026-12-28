@@ -34,7 +34,11 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
         float dist = length(relPos);
         if (dist < 70.0) {
             float3 normal = ReconstructNormalFromDepth(uv, frame);
+#if RC_DLSS_RR
             float noise = InterleavedGradientNoise(float2(tid.xy), frame.prevCamDelta.w);
+#else
+            float noise = InterleavedGradientNoise(float2(tid.xy), 0.0);
+#endif
             float3 origin = relPos + normal * max(0.03, dist * 0.002);
             float2 xi = frac(float2(noise, noise * 1.37 + 0.31));
             float3 dir = LCosineDir(normal, xi);
@@ -66,8 +70,10 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
             float3 relP = ReconstructRelPos(uv, depth, frame);
             float sceneT = length(relP);
             float maxT = min(sceneT, 24.0);
-            float jit = InterleavedGradientNoise(float2(tid.xy), 0.0);   // fixed per-pixel pattern, re-seeded each frame by a golden-ratio shift so the temporal pass averages it out
+            float jit = InterleavedGradientNoise(float2(tid.xy), 0.0);
+#if RC_DLSS_RR
             jit = frac(jit + frame.prevCamDelta.w * 0.61803398875);
+#endif
             float3 sunC = LSunTransmittance(sunD.y, LAerosol(float(ATMOSPHERE_HAZE))) * 3.4 * smoothstep(0.02, 0.15, sunD.y);
             float cosV = saturate(dot(vdir, sunD));
             float phase = 0.30 + 1.5 * pow(cosV, 5.0);

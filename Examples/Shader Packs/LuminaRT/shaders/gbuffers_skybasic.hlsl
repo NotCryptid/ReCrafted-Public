@@ -74,11 +74,12 @@ float4 SkyPS(VSOut i) : SV_Target0 {
 
     float3 sunDir = normalize(frame.sun.xyz);
     float3 moonDir = normalize(frame.moon.xyz);
-    sky = LSky(dir, frame, 9, 4);
+    sky = LSky(dir, frame, 9, 4);   // clamped to the horizon below it, so the distance fog melts into it
 
     if (dir.y < 0.0) {
-        if (frame.envFog.z > 0.5) sky = lerp(sky, 0.0, saturate(-dir.y * 40.0));
-        else sky *= lerp(1.0, 0.55, saturate(-dir.y * 4.0));
+        // envFog.z: 1 = the camera is above the horizon height (every normal view), 2 = it is under the world
+        if (frame.envFog.z > 1.5) sky = lerp(sky, 0.0, saturate(-dir.y * 4.0));
+        else sky *= lerp(1.0, 0.55, saturate(-dir.y * 2.0));
     }
 
     // Stars fade out with daylight and behind the horizon

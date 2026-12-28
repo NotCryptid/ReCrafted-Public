@@ -74,20 +74,20 @@ float HG(float c, float g) {
 float CloudShape(float3 pos, float bottom, float thickness, float t, float thr, float detail, out float hN) {
     hN = saturate((pos.y - bottom) / thickness);
     float3 p = float3(pos.x + t * 1.4, pos.y, pos.z + t * 0.5);
-    // bands stretched along the wind: they converge on the horizon, so at sunrise and sunset they radiate from the sun like crepuscular streaks
-    float cover = FBM(float2(p.x * 0.00085, p.z * 0.0021) + 3.0);
-    float3 q = float3(p.x * 0.0023, p.y * 0.0075 + t * 0.003, p.z * 0.0043);
-    float base = LNoise3(q) * 0.58 + LNoise3(q * 2.3 + 5.0) * 0.28 + LNoise3(q * 5.1 + 11.0) * 0.14;
-    // taller puffs where the coverage mask is strong, flat bellies everywhere
-    float top = lerp(0.55, 1.0, saturate(cover * 1.6 - 0.2));
-    float profile = smoothstep(0.0, 0.10, hN) * smoothstep(top, top * 0.45, hN);
-    float d = lerp(base, cover, 0.40) - thr;
+    // Isotropic coordinates so clouds are crisp, natural puffs instead of stretched low-res bands.
+    float cover = FBM(float2(p.x * 0.0014, p.z * 0.0014) + 3.0);
+    float3 q = float3(p.x * 0.0036, p.y * 0.0068 + t * 0.002, p.z * 0.0036);
+    float base = LNoise3(q) * 0.56 + LNoise3(q * 2.4 + 5.0) * 0.28 + LNoise3(q * 5.2 + 11.0) * 0.16;
+    // Fewer, well-separated billowing cumulus puffs with wide open sky between them
+    float top = lerp(0.55, 0.96, saturate(cover * 1.7 - 0.22));
+    float profile = smoothstep(0.0, 0.08, hN) * smoothstep(top, top * 0.42, hN);
+    float d = lerp(base, cover, 0.42) - (thr + 0.08);
     if (d > -0.02 && detail > 0.01) {
-        float3 e = p * 0.030 + float3(0.0, t * 0.01, 0.0);
-        float er = LNoise3(e) * 0.55 + LNoise3(e * 2.7 + 3.0) * 0.30 + LNoise3(e * 6.3) * 0.15;
-        d -= er * 0.26 * detail * (1.0 - 0.5 * hN) * saturate(1.0 - d * 3.0);
+        float3 e = p * 0.046 + float3(0.0, t * 0.01, 0.0);
+        float er = LNoise3(e) * 0.52 + LNoise3(e * 2.6 + 3.0) * 0.30 + LNoise3(e * 5.8) * 0.18;
+        d -= er * 0.28 * detail * (1.0 - 0.45 * hN) * saturate(1.0 - d * 3.0);
     }
-    float dens = saturate(d * 2.2);
+    float dens = saturate(d * 2.8);
     return dens * dens * (3.0 - 2.0 * dens) * profile;   // smooth shoulder: no hard cut-out edge for the march to stair-step on
 }
 
@@ -129,7 +129,11 @@ CloudOut CloudsPS(VSOut i) {
     float time = frame.fog.z;
     float thr = 0.50 - rainL * 0.15 - thunder * 0.07;     // storms: much denser cover, thunderheads denser still
 
+#if RC_DLSS_RR
     float jitter = LIGN(i.pos.xy, frame.prevCamDelta.w);
+#else
+    float jitter = LIGN(i.pos.xy, 0.0);
+#endif
     float transmittance = 1.0;
     float3 accum = 0.0;
     float firstHitT = -1.0;
@@ -139,8 +143,8 @@ CloudOut CloudsPS(VSOut i) {
     float3 skyTop = LSky(float3(0, 1, 0), frame, 4, 2) * 1.5;
     float3 glowDir = normalize(float3(sunDir.x, 0.10, sunDir.z) + float3(1e-4, 0, 0));
     float3 warmUnder = LSky(glowDir, frame, 5, 2) * 1.5;           // sunrise/sunset light bouncing under the deck
-    float sunLow = saturate(1.0 - sunDir.y * 3.0);
-    float3 pinkTint = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.66, 0.62), sunLow);   // dawn and dusk: pink and orange rims
+    float sunLow = saturate(1.0 - sunDir.y * 3.2);
+    float3 pinkTint = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.58, 0.42), sunLow);   // vivid peach/gold rims at sunset
     float flash = frame.weatherC.w;
     float3 flashPos = g_cloud.origin.xyz + float3(frame.weatherC.x, 0.0, frame.weatherC.z);
     flashPos.y = bottom + thickness * 0.45;
@@ -176,10 +180,10 @@ CloudOut CloudsPS(VSOut i) {
                 }
                 float powder = 1.0 - exp(-density * 5.0);
                 sunTerm *= lerp(1.0, powder * 1.6, 0.5);
-                float rim = pow(saturate(cosTheta), 12.0) * (1.0 - saturate(od * 0.25)) * 1.6;   // silver lining
-                float3 col = sunCol * 1.5 * (sunTerm + rim * pinkTint) * lerp(1.0, 0.22, rainL)
-                           + lerp(warmUnder * 0.30 * pinkTint + skyTop * 0.10, skyTop * 0.55 + warmUnder * 0.15, saturate(hN * 1.4)) * (0.38 + 0.62 * exp(-od * 0.06)) * lerp(1.0, 0.45, rainL) * lerp(1.0, 0.6, thunder)
-                           + sunCol * 0.05 * sunLow * (1.0 - hN);
+                float rim = pow(saturate(cosTheta), 10.0) * (1.0 - saturate(od * 0.22)) * 2.2;   // crisp silver / gold lining
+                float3 col = sunCol * 1.65 * (sunTerm + rim * pinkTint) * lerp(1.0, 0.22, rainL)
+                           + lerp(warmUnder * 0.24 * pinkTint + skyTop * 0.08, skyTop * 0.52 + warmUnder * 0.16, saturate(hN * 1.45)) * (0.30 + 0.70 * exp(-od * 0.07)) * lerp(1.0, 0.45, rainL) * lerp(1.0, 0.6, thunder)
+                           + sunCol * 0.10 * sunLow * (1.0 - hN);
                 if (flash > 0.01) col += float3(0.70, 0.80, 1.0) * flash * 7.0 * exp(-length(pos - flashPos) / 320.0) * (0.35 + 0.65 * saturate(density * 3.0));   // lightning inside the cloud
                 float stepAlpha = 1.0 - exp(-density * dt * 0.05);
                 accum += transmittance * col * stepAlpha;
@@ -205,7 +209,7 @@ CloudOut CloudsPS(VSOut i) {
             float n = FBM(uv * 1.6) * 0.7 + FBM(uv * 5.0 + 9.0) * 0.3;
             float d = saturate((n - lerp(0.52, 0.38, rainL)) * 3.0);
             float edge = smoothstep(0.0, 0.25, dir.y);
-            cirrusAlpha = d * 0.55 * edge * (1.0 - smoothstep(0.7, 1.0, tc / (range * 2.0)));
+            cirrusAlpha = d * lerp(0.45, 0.20, 1.0 - rainL) * edge * (1.0 - smoothstep(0.7, 1.0, tc / (range * 2.0)));
             cirrusT = tc;
         }
     }

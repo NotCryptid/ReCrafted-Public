@@ -29,7 +29,6 @@ struct VSOut {
 static const float kFaceShade[6] = { 0.50, 1.00, 0.80, 0.80, 0.60, 0.60 };
 float3 SRGBToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
 float3 LinearToSRGB(float3 c) { c = saturate(c); return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055); }
-int SignExtend5(uint v) { return (v & 16) != 0 ? int(v | 0xFFFFFFE0u) : int(v & 31u); }
 
 [RootSignature(RC_ROOTSIG)]
 VSOut TerrainVS(uint vid : SV_VertexID) {
@@ -75,7 +74,7 @@ VSOut TerrainVS(uint vid : SV_VertexID) {
     if (face < 6) {
         if (kMirrorU[face] != 0) c.x = 1 - c.x;
         lightIndex = c.y == 0 ? c.x : 3 - c.x;
-        float3 subOff = float3(float(SignExtend5((qa.w >> 10) & 31)), float(SignExtend5((qa.w >> 15) & 31)), float(SignExtend5((qa.w >> 20) & 31))) / 32.0;
+        float3 subOff = RCModelOffset(qa.w);
         local = base + subOff + float3(kAxisU[face]) * (float(c.x) * pw) + float3(kAxisV[face]) * (float(c.y) * ph);
         static const uint kFlipU[6] = { 0, 0, 1, 0, 0, 1 };
         static const uint kFlipV[6] = { 1, 0, 1, 1, 1, 1 };

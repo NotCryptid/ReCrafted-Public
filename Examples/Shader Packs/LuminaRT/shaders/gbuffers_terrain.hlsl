@@ -50,7 +50,7 @@ float CardSunVis(ConstantBuffer<FrameConstants> frame, float3 relPoint, float3 s
     if (dot(key.color, 1.0) < 0.001) return 1.0;
     float3 dir = LConeDir(key.dir, key.radius * 1.4, frac(seed3.xy * 7.13 + seed3.z * 3.7));   // fixed per card: stable, no flicker
     float3 tr = LShadowTransmit(frame, relPoint, dir, 96.0, g_root.blockTextures);
-    return lerp(0.06, 1.0, LLuma(tr));
+    return lerp(0.22, 1.0, LLuma(tr));
 }
 
 VSOut ExpansionVS(uint inst, SectionRecord r, ConstantBuffer<FrameConstants> frame, uint4 qa, uint4 qb, float3 base, float pw, float ph,
@@ -99,7 +99,7 @@ VSOut ExpansionVS(uint inst, SectionRecord r, ConstantBuffer<FrameConstants> fra
         float3 right = float3(cos(ang), 0.0, sin(ang));
         float la = h2.z * 6.2831853;
         float2 lean = float2(cos(la), sin(la)) * (0.07 + 0.2 * h.z) * H;
-        float2 wnd = LWind(wOrigin + pB, tt) * (0.20 * H);
+        float2 wnd = LWind(wOrigin + pB, tt) * (0.10 * H);
         cardN = float3(-right.z, 0.0, right.x);
         bool back = dot(cardN, blockOrigin + pB + float3(0, 0.5 * H, 0)) > 0.0;
         uint2 cc = uint2(back ? 1 - c.x : c.x, c.y);
@@ -123,9 +123,9 @@ VSOut ExpansionVS(uint inst, SectionRecord r, ConstantBuffer<FrameConstants> fra
         // Trace the card's sun visibility from its un-swayed anchor so wind motion doesn't
         // move the ray origin across static RT leaf quads and cause shadow flickering.
         sunPoint = blockOrigin + ctr + N0 * 0.08;
-        float2 wv = LWind(wOrigin + ctr, tt * 1.4) * 0.05;
-        ctr.xz += wv;
         bool back = dot(cardN, blockOrigin + ctr) > 0.0;
+        float2 wv = LWind(wOrigin + ctr, tt * 1.4) * 0.025;
+        ctr.xz += wv;
         uint2 cc = uint2(back ? 1 - c.x : c.x, c.y);
         pos = ctr + T2 * ((float(cc.x) - 0.5) * 2.0 * hs) + B2 * ((float(cc.y) - 0.5) * 2.0 * hs);
         c = cc;
@@ -266,7 +266,9 @@ VSOut TerrainVS(uint vid : SV_VertexID, uint inst : SV_InstanceID) {
     float3 rel = float3(r.origin - frame.cameraBlock.xyz) - frame.cameraFrac.xyz + local * lodScale;
     float3 wpos = float3(r.origin & 1023) + local * lodScale;
 
-    // Wind: plants bend from their roots, leaves flutter (offset is a pure function of world position so cube faces never split)
+    // Wind: plants bend from their roots, leaves flutter (offset is a pure function of world position so cube faces never split).
+    // Keep `relBase` un-swayed for `o.relPos` so RT shadow/AO rays originate at the static RT geometry and don't flicker as leaves/plants sway.
+    float3 relBase = rel;
     bool hideQuad = false;
     if (r.scale == 0) {
         uint cls = LMaterial(frame, texture);
@@ -278,7 +280,7 @@ VSOut TerrainVS(uint vid : SV_VertexID, uint inst : SV_InstanceID) {
             rel.xz += wv;
             wpos.xz += wv;
         } else if (cls == MAT_LEAVES) {
-            float2 wv = LWind(wpos * float3(1.7, 1.7, 1.7), tt * 1.4) * 0.035;
+            float2 wv = LWind(wpos * float3(1.7, 1.7, 1.7), tt * 1.4) * 0.018;
             rel.xz += wv;
             rel.y += wv.x * 0.4;
         }
@@ -291,9 +293,9 @@ VSOut TerrainVS(uint vid : SV_VertexID, uint inst : SV_InstanceID) {
     o.uvw = float3(uv, float(texture));
     o.shade = shade;
     o.light = float2(sky, blk);
-    o.dist = length(rel);
+    o.dist = length(relBase);
     o.tint = SRGBToLinear(tintSRGB);
-    o.relPos = rel;
+    o.relPos = relBase;
     o.normal = nrm;
     o.worldPos = wpos;
     o.flags = overlay | ((r.level & 15) << 1);
@@ -418,14 +420,15 @@ bool BladeCard(float2 uv, uint seed, float3 tint, uint layer, bool useTex, out f
         float v = uv.y / hgt;
         if (v >= 1.0) continue;
         float cx = x0 + (hc - 0.5) * 0.55 * v * v;                 // bowed blade
-        float hw = 0.082 * (1.0 - v) + 0.006;                         // tapers to a point
+        float hw = 0.086 * (1.0 - v) + 0.022;                         // wider tip avoids sub-pixel blade popping
         float dx = abs(uv.x - cx);
         if (dx < hw && v < bestV) {
             bestV = v;
             float2 tuv = float2(frac(hb * 13.7 + 0.31), frac(hc * 9.3 + 0.17));
-            float3 tex = useTex ? atlas.SampleLevel(g_pointWrap, float3(tuv, float(layer)), 0).rgb : float3(0.62, 0.66, 0.5);
-            float vein = 1.0 - 0.14 * (1.0 - smoothstep(0.0, 0.3, dx / hw));
-            col = tex * tint * lerp(0.30, 1.05, smoothstep(0.0, 1.0, v)) * (0.82 + 0.34 * hc) * vein * float3(0.92, 1.0, 0.80);
+            float3 tex = useTex ? atlas.SampleLevel(g_pointWrap, float3(tuv, float(layer)), 0).rgb : float3(0.34, 0.46, 0.26);
+            float vein = 1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.3, dx / hw));
+            // Keep grass blades rich and deep without turning roots pitch-black in shadow or blowing out tips in sunlight.
+            col = tex * tint * lerp(0.38, 0.86, smoothstep(0.0, 1.0, v)) * (0.85 + 0.24 * hc) * vein * float3(0.84, 1.0, 0.68);
         }
     }
     if (bestV > 1.5) return false;
@@ -467,7 +470,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
             float3 h = LHash33(cell * 1.37 + float(k) * 7.13 + 0.5);
             float3 h2 = LHash33(cell.zxy * 0.73 + float(k) * 3.31 + 11.0);
             float3 c = 0.05 + 0.90 * h;
-            c.xz += wind * (0.02 + 0.025 * h2.z) * (0.3 + c.y);
+            c.xz += wind * (0.01 + 0.012 * h2.z) * (0.3 + c.y);
             float3 n = normalize(h2 * 2.0 - 1.0 + 1e-3);
             float dn = dot(rd, n);
             if (abs(dn) < 0.1) continue;
@@ -486,7 +489,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
             float3 wpHit = cell + hp;                       // overhang is allowed up to 0.2 outside the face's own block
             float3 q = wpHit - cell0;
             if (any(q < -0.2) || any(q > 1.2)) continue;
-            float4 tx = atlas.SampleLevel(g_pointWrap, float3(float2(u, v) / (2.0 * sz) + 0.5, float(layer)), lod);
+            float4 tx = atlas.SampleLevel(g_linearClamp, float3(float2(u, v) / (2.0 * sz) + 0.5, float(layer)), max(lod, clamp(dist / 14.0, 0.0, 2.0)));
             if (tx.a < 0.5) continue;
             best = t;
             rgb = tx.rgb * (0.78 + 0.44 * h.z) * lerp(float3(1, 1, 1), float3(1.12, 1.05, 0.7), h2.x * 0.35);
@@ -587,11 +590,11 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     float frameIdx = frame.prevCamDelta.w;
     // Stable per-pixel base pattern (interleaved gradient noise).
     // When RC_DLSS_RR is active, shift per frame by golden-ratio sequences for the neural denoiser.
-    // Without RR (e.g. iOS), keep leaves/cards temporally locked so shadow and AO rays never flicker.
+    // Without RR (e.g. iOS), keep shadow and AO rays temporally locked so shadows never flicker.
 #if RC_DLSS_RR
     float seqT = clump ? 0.0 : frameIdx;
 #else
-    float seqT = (clump || card || mat == MAT_LEAVES || mat == MAT_PLANT) ? 0.0 : frameIdx;
+    float seqT = 0.0;
 #endif
     float noise = frac(LIGN(i.position.xy, 0.0) + seqT * 0.61803398875);
     float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + seqT * 0.75487766625);
@@ -660,7 +663,7 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     if (mat == MAT_GRASS && lod == 0 && N.y > 0.5 && !bladeCard) {
 #if GRASS_BLADES
         // The blades are real geometry now (meshExpansion): the top face is just the ground between them, a little darker in the blades' shade.
-        albedo *= 0.8;
+        albedo *= 0.68;
 #else
         float fade = 1.0 - smoothstep(8.0, 26.0, i.dist);
         if (fade > 0.001) {
@@ -771,8 +774,9 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     if (rtOn) keyVis = lerp(keyVis, 1.0, fadeRT);
 #if RT_SHADOWS
     if (rtOn && !card && ndlGeo > 0.0 && keyVis > 0.01 && dot(key.color, 1.0) > 0.001) {
+#if RC_DLSS_RR
         float3 lit = 0.0;
-        const int kShadowRays = card ? 1 : 2;
+        const int kShadowRays = 2;
         [loop]
         for (int s = 0; s < kShadowRays; s++) {
             float2 xi = frac(float2(noise + 0.5 * float(s) + 0.37, noise2 * 1.618 + 0.5 * float(s)));
@@ -780,14 +784,25 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
             lit += LShadowTransmit(frame, P, dir, 96.0, g_root.blockTextures);
         }
         lit /= float(kShadowRays);
+#else
+        // Without a neural denoiser, avoid screen-space random jitter that boils when moving the camera.
+        float3 lit = LShadowTransmit(frame, P, key.dir, 96.0, g_root.blockTextures);
+#endif
         vis = lerp(float3(0.88, 0.88, 0.88), lit, fadeRT);
         vis = lerp(float3(0.06, 0.06, 0.06), float3(1, 1, 1), vis);   // umbra keeps a little scattered sun
     }
 #endif
 #if RT_GI
     if (rtOn && !card) {
+#if RC_DLSS_RR
         float2 xi = frac(float2(noise2 + 0.21, noise + 0.77));
         float3 dir = LCosineDir(N, xi);
+#else
+        // World-space stabilized direction so AO doesn't shimmer as the camera moves.
+        float2 wh = float2(LHash21(floor(i.worldPos.xz * 2.0) + floor(i.worldPos.y * 2.0) * 7.3),
+                           LHash21(floor(i.worldPos.zx * 2.0) + floor(i.worldPos.y * 2.0) * 13.7 + 19.0));
+        float3 dir = normalize(N + (LCosineDir(N, wh) - N) * 0.45);
+#endif
         float occ = LOcclusionRay(frame, P, dir, 2.8, g_root.blockTextures);
         rtAO = lerp(1.0, 1.0 - 0.62 * occ, fadeRT);
         rtAO = lerp(rtAO, 0.82, farLeaf);

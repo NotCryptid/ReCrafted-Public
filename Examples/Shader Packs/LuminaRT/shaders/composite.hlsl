@@ -42,7 +42,11 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
             // Cap the march length so the shafts stay a local effect even when the sun is far off-screen
             float2 delta = toSun * min(1.0, 0.75 / max(sunDist, 1e-3)) / float(kRaySamples);
             float2 pix = i.uv * float2(g_comp.outW, g_comp.outH);
+#if RC_DLSS_RR
             float dither = InterleavedGradientNoise(pix, frame.prevCamDelta.w);
+#else
+            float dither = InterleavedGradientNoise(pix, 0.0);
+#endif
             float2 suv = i.uv + delta * dither;
             float shaft = 0.0, wgt = 1.0, wsum = 0.0;
             [loop]

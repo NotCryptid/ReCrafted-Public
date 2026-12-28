@@ -218,6 +218,20 @@
    ]
   },
   {
+   "value": 17,
+   "name": "snow",
+   "contains": [
+    "block/snow",
+    "powder_snow"
+   ],
+   "equals": [
+    "snow"
+   ],
+   "exclude": [
+    "cauldron"
+   ]
+  },
+  {
    "value": 12,
    "name": "granular",
    "contains": [
