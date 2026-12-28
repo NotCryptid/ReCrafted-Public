@@ -1,0 +1,10 @@
+{
+  "modID": "com.recrafted.bedrock_touch_controls",
+  "name": "Bedrock Touch Controls",
+  "version": "0.1.0",
+  "description": "Adds Minecraft Bedrock-style touch controls (classic D-pad or joystick, jump, sneak, sprint, attack/use buttons, hotbar tap, and camera drag look).",
+  "main": "index.js",
+  "apiVersion": 1,
+  "side": "client",
+  "permissions": ["events"]
+}
