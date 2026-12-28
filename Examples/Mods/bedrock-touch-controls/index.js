@@ -66,6 +66,8 @@ if (game.settings && typeof game.settings.registerTab === "function") {
 const pointers = new Map(); // id -> { role, lastX, lastY, startX, startY, originX, originY }
 let sneakToggled = false;
 let sprintToggled = false;
+let zoomActive = false;
+let pinchStartDist = null;
 let joyKnob = null; // { ox, oy, x, y, r } when dragging joystick
 
 const heldMove = { w: false, a: false, s: false, d: false };
@@ -104,6 +106,8 @@ function releaseAll() {
   if (heldActions.jump) { heldActions.jump = false; game.touch.setKey("jump", false); }
   if (heldActions.attack) { heldActions.attack = false; game.touch.setButton(0, false); }
   if (heldActions.use) { heldActions.use = false; game.touch.setButton(1, false); }
+  if (zoomActive) { zoomActive = false; game.touch.setKey("zoom", false); }
+  pinchStartDist = null;
   pointers.clear();
 }
 
@@ -250,6 +254,38 @@ function drawOverlay() {
   ui.canvas.end();
 }
 
+function lookPointers() {
+  const list = [];
+  for (const p of pointers.values()) {
+    if (p.role === "look") list.push(p);
+  }
+  return list;
+}
+
+function updatePinchZoom() {
+  const lp = lookPointers();
+  if (lp.length < 2) {
+    pinchStartDist = null;
+    return false;
+  }
+  const dist = Math.hypot(lp[1].lastX - lp[0].lastX, lp[1].lastY - lp[0].lastY);
+  if (pinchStartDist === null) {
+    pinchStartDist = Math.max(10, dist);
+    return true;
+  }
+  const ratio = dist / pinchStartDist;
+  if (ratio > 1.18 && !zoomActive) {
+    zoomActive = true;
+    game.touch.setKey("zoom", true);
+    pinchStartDist = dist;
+  } else if (ratio < 0.85 && zoomActive) {
+    zoomActive = false;
+    game.touch.setKey("zoom", false);
+    pinchStartDist = dist;
+  }
+  return true;
+}
+
 // Subscribe on the cancellable event bus (`events.on`) — required for `touchInput`.
 const onTouch = (typeof events !== "undefined" && typeof events.on === "function")
   ? (fn) => events.on("touchInput", fn)
@@ -348,7 +384,10 @@ onTouch((ev) => {
       }
       drawOverlay();
     } else if (info.role === "look") {
-      game.touch.look(dx * cfg.sensitivity, dy * cfg.sensitivity);
+      // Two fingers in the look area perform pinch-to-zoom without jerking the camera.
+      if (!updatePinchZoom()) {
+        game.touch.look(dx * cfg.sensitivity, dy * cfg.sensitivity);
+      }
     }
     ev.cancel();
     return;
@@ -356,6 +395,7 @@ onTouch((ev) => {
 
   if (ev.phase === "ended" || ev.phase === "cancelled") {
     pointers.delete(ev.id);
+    if (lookPointers().length < 2) pinchStartDist = null;
     if (info.role === "move") {
       clearMove();
     } else if (info.role === "jump") {
