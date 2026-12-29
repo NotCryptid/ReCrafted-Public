@@ -242,17 +242,7 @@ float4 WaterColor(VSOut i) {
         if (fl > 0.025) { flowDir = n.xz / fl; flowAmt = saturate(fl * 7.0); }
     }
 
-    // Calm ponds: four horizontal rays from the surface; a shore within a few blocks on most sides means a small, sheltered pool
-    float calm = 0.0;
-    if (topFace && LRTReady(frame) && dist < 70.0 && flowAmt < 0.05) {
-        float3 p0 = i.relPos + float3(0.0, 0.07, 0.0);
-        float hits = 0.0;
-        hits += (dot(LShadowTransmit(frame, p0, float3(1, 0, 0), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
-        hits += (dot(LShadowTransmit(frame, p0, float3(-1, 0, 0), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
-        hits += (dot(LShadowTransmit(frame, p0, float3(0, 0, 1), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
-        hits += (dot(LShadowTransmit(frame, p0, float3(0, 0, -1), 5.5, g_root.blockTextures), 1.0) < 0.1) ? 1.0 : 0.0;
-        calm = smoothstep(1.5, 3.0, hits);
-    }
+    // Keep wave amplitude smooth across shorelines (avoiding discontinuous 4-ray X/Z seams and saving 4 RT rays/px).
     float roughSlope = 0.0;
 #if WATER_WAVES
     if (topFace) {
@@ -273,7 +263,7 @@ float4 WaterColor(VSOut i) {
         }
 #endif
         float fade = 1.0 - smoothstep(40.0, 150.0, dist);   // far ripples would only alias
-        sl *= amp * fade * lerp(1.0, 0.10, calm);
+        sl *= amp * fade;
         float rainL = LRainLevel(frame);
         rainL *= smoothstep(0.86, 0.97, i.light.x);
         if (rainL > 0.02) sl += LRainRipple(i.worldPos.xz, t) * rainL * 1.1 * lerp(1.0, 0.0, smoothstep(30.0, 90.0, dist));
@@ -321,6 +311,10 @@ float4 WaterColor(VSOut i) {
             sawFloor = true;
             break;
         }
+        // Smoothly blend ray-traced depth into deep water before the 80m cutoff so no distance seam appears.
+        float depthFade = 1.0 - smoothstep(48.0, 80.0, dist);
+        depthBelow = lerp(14.0, depthBelow, depthFade);
+        if (depthFade <= 0.001) sawFloor = false;
     }
 #endif
 
