@@ -565,8 +565,14 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     }
 #endif
     if (!clump && isLeaf && !card && (lod != 0 || i.dist >= 24.0)) {
-        // Use the regular leaf texture cleanly (keep interior opaque so distant canopies stay crisp and solid).
+        // Regular leaf texture, kept solid, with a cheap canopy-depth tint and subtle mottling
+        // so distant trees recede smoothly instead of popping out as bright flat blocks.
         c.a = 1.0;
+        float distFade = lod != 0 ? 1.0 : smoothstep(24.0, 48.0, i.dist);
+        float mottle = 0.84 + 0.24 * sin(i.worldPos.x * 0.43 + sin(i.worldPos.z * 0.31) * 2.0) * sin(i.worldPos.z * 0.37 + i.worldPos.y * 0.29);
+        float lumC = LLuma(c.rgb);
+        float3 mutedLeaf = lerp(float3(lumC, lumC, lumC), c.rgb, 0.76) * (0.72 * mottle);
+        c.rgb = lerp(c.rgb, mutedLeaf, distFade);
     }
     if (!clump && c.a < 0.5) discard;
     float3 albedo = max(c.rgb, 0.0);

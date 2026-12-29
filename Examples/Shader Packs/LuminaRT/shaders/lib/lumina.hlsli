@@ -253,105 +253,97 @@ float LNoise3(float3 p) {
                 lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
 }
 
-/// Analytic blackbody-like tint for a relativistic accretion disk (t = 0 hot inner ISCO -> 1 cool outer edge).
+/// Analytic blackbody-like tint for an IterationRP-style relativistic accretion disk (t = 0 blazing white-blue inner -> 1 deep amber-rust outer).
 float3 LDiskColor(float t) {
-    float3 hot = float3(1.85, 1.55, 1.15);
-    float3 mid = float3(1.25, 0.56, 0.16);
-    float3 outer = float3(0.28, 0.055, 0.015);
-    return t < 0.35 ? lerp(hot, mid, t / 0.35) : lerp(mid, outer, saturate((t - 0.35) / 0.65));
+    float3 core = float3(3.4, 3.2, 3.0);
+    float3 hot = float3(2.2, 1.9, 1.55);
+    float3 mid = float3(1.15, 0.55, 0.24);
+    float3 outer = float3(0.22, 0.06, 0.02);
+    if (t < 0.22) return lerp(core, hot, t / 0.22);
+    return t < 0.52 ? lerp(hot, mid, (t - 0.22) / 0.30) : lerp(mid, outer, saturate((t - 0.52) / 0.48));
 }
 
-/// Real-time Gargantua-style black hole (James et al. 2015 / Schwarzschild lensing approximation):
-/// - Pure shadow inside the critical impact parameter b_c = (3*sqrt(3)/2) * r_s
-/// - Thin bright photon ring at the shadow boundary
-/// - Tilted accretion disk with Keplerian shear (omega ~ r^-3/2), radial temperature falloff, and relativistic Doppler beaming
-/// - Bent upper & lower lensed arches imaging the far side of the disk via closed-form deflection
+/// Real-time Gargantua-style black hole (IterationRP vibe):
+/// - Crisp dark shadow inside critical impact parameter b_c
+/// - Blazing white-hot photon ring & secondary concentric Einstein ring
+/// - Sweeping, silky Keplerian accretion disk with strong Doppler glow
+/// - Bright, clean upper & lower gravitationally lensed arches
 float4 LEndBlackHole(float3 d, float3 center) {
     float cosA = dot(d, center);
-    if (cosA < 0.45) return float4(0.0, 0.0, 0.0, 0.0);
+    if (cosA < 0.35) return float4(0.0, 0.0, 0.0, 0.0);
 
-    // Local orthonormal frame around the black hole with a slight cinematic tilt (matches Interstellar).
     float3 worldUp = abs(center.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     float3 right0 = normalize(cross(worldUp, center));
     float3 up0 = cross(center, right0);
-    float tilt = 0.24;
+    float tilt = 0.08;
     float ct = cos(tilt), st = sin(tilt);
     float3 bx = right0 * ct + up0 * st;
     float3 by = -right0 * st + up0 * ct;
 
-    // Project view direction onto tangent plane (impact parameter coordinates).
     float2 p = float2(dot(d, bx), dot(d, by)) / max(cosA, 0.25);
     float b = length(p);
-    const float bShadow = 0.078;          // critical shadow radius
-    const float rDiskIn = bShadow * 1.12;
-    const float rDiskOut = bShadow * 3.85;
-    if (b > rDiskOut * 1.25) return float4(0.0, 0.0, 0.0, 0.0);
+    const float bShadow = 0.095;
+    const float rDiskIn = bShadow * 1.06;
+    const float rDiskOut = bShadow * 4.25;
+    if (b > rDiskOut * 1.3) return float4(0.0, 0.0, 0.0, 0.0);
 
     float3 col = float3(0.0, 0.0, 0.0);
     float alpha = 0.0;
 
-    // 1. Equatorial primary accretion disk (seen almost edge-on, inclined ~10 deg).
-    const float incl = 0.175;
+    // 1. Equatorial primary accretion disk (silky, swept-back golden-white into warm amber-rust).
+    const float incl = 0.22;
     float2 pDisk = float2(p.x, p.y / incl);
     float rP = length(pDisk);
     bool inFront = p.y < 0.0;
-    if (rP > rDiskIn * 0.92 && rP < rDiskOut) {
+    if (rP > rDiskIn * 0.90 && rP < rDiskOut) {
         float tR = saturate((rP - rDiskIn) / (rDiskOut - rDiskIn));
         float ang = atan2(pDisk.y, pDisk.x);
-        float kepler = ang + 1.8 * pow(max(rP / rDiskIn, 0.5), -1.5);
-        float streak = 0.62 + 0.38 * LNoise3(float3(rP * 38.0, kepler * 2.2, 0.7));
-        streak *= 0.78 + 0.22 * sin(rP * 190.0 + kepler * 3.0);
-        // Relativistic Doppler beaming: approaching side (p.x < 0) brighter & hotter, receding side dimmer & redder.
-        float vBeta = 0.42 * pow(max(rP / rDiskIn, 1.0), -0.5) * (-p.x / max(rP, 1e-4));
-        float beam = pow(clamp(1.0 + vBeta, 0.35, 1.65), 2.35);
-        float radialFade = smoothstep(rDiskIn * 0.92, rDiskIn * 1.08, rP) * (1.0 - smoothstep(0.55, 1.0, tR));
+        float kepler = ang + 2.4 * pow(max(rP / rDiskIn, 0.5), -1.35);
+        float streak = 0.68 + 0.32 * LNoise3(float3(rP * 32.0, kepler * 2.0, 0.7));
+        streak *= 0.80 + 0.20 * sin(rP * 140.0 + kepler * 2.5);
+        float vBeta = 0.32 * pow(max(rP / rDiskIn, 1.0), -0.5) * (-p.x / max(rP, 1e-4));
+        float beam = pow(clamp(1.0 + vBeta, 0.55, 1.48), 1.85);
+        float radialFade = smoothstep(rDiskIn * 0.90, rDiskIn * 1.05, rP) * pow(1.0 - tR, 1.65);
         float dens = radialFade * streak;
-        float3 dcol = LDiskColor(saturate(tR - vBeta * 0.22)) * beam * (0.95 + 0.85 * (1.0 - tR));
-        // Back half is occluded by the black hole shadow.
+        float3 dcol = LDiskColor(saturate(tR - vBeta * 0.14)) * beam * (1.2 + 1.4 * (1.0 - tR));
         if (inFront || b >= bShadow) {
             col += dcol * dens;
-            alpha = saturate(alpha + dens * 0.92);
+            alpha = saturate(alpha + dens * 0.95);
         }
     }
 
-    // 2. Gravitationally lensed upper & lower arches (far side of the disk bent over/under the shadow).
-    if (b >= bShadow * 0.98) {
-        // Closed-form Schwarzschild deflection approximation: alpha(b) ~ 2*rs/b + (15*pi/16)*(rs/b)^2
-        float rs = bShadow / 2.598;       // r_s = b_c / (3*sqrt(3)/2)
-        float u = rs / max(b, bShadow * 0.98);
-        float defl = 2.0 * u + 2.945 * u * u;
-        float rLensed = b * (1.0 + defl * 0.55);
-        float archBand = smoothstep(bShadow * 0.98, bShadow * 1.06, b)
-                       * (1.0 - smoothstep(bShadow * 1.18, bShadow * 2.15, b));
-        // Arches fade cleanly near the horizontal midline where they merge into the primary disk.
-        float archMask = smoothstep(0.05, 0.38, abs(p.y) / max(b, 1e-4)) * archBand;
-        if (archMask > 0.002 && rLensed < rDiskOut * 1.15) {
-            float tL = saturate((rLensed - bShadow * 1.02) / (rDiskOut * 0.72));
+    // 2. Gravitationally lensed upper & lower arches (bright white-gold crescent halo over & under the shadow).
+    if (b >= bShadow * 0.96) {
+        float u = (b - bShadow) / (bShadow * 0.85);
+        float archBand = exp(-u * u * 3.8) * smoothstep(bShadow * 0.96, bShadow * 1.03, b);
+        float archMask = smoothstep(0.02, 0.35, abs(p.y) / max(b, 1e-4)) * archBand;
+        if (archMask > 0.002) {
+            float tL = saturate(u * 0.65);
             float angL = atan2(p.y, p.x);
-            float streakL = 0.65 + 0.35 * LNoise3(float3(b * 90.0, angL * 3.0, 2.3));
-            float vBetaL = 0.38 * pow(max(b / bShadow, 1.0), -0.5) * (-p.x / max(b, 1e-4));
-            float beamL = pow(clamp(1.0 + vBetaL, 0.38, 1.6), 2.1);
-            float3 lcol = LDiskColor(saturate(tL * 0.85 - vBetaL * 0.2)) * beamL * 1.15;
-            float lAlpha = archMask * streakL * (1.0 - tL * 0.75);
-            col += lcol * lAlpha * (inFront ? 0.45 : 1.0);
-            alpha = saturate(alpha + lAlpha * (inFront ? 0.35 : 0.85));
+            float streakL = 0.78 + 0.22 * LNoise3(float3(b * 65.0, angL * 2.5, 2.3));
+            float3 lcol = LDiskColor(tL) * (inFront ? 0.65 : 1.55);
+            float lAlpha = archMask * streakL;
+            col += lcol * lAlpha;
+            alpha = saturate(alpha + lAlpha * (inFront ? 0.5 : 0.95));
         }
     }
 
-    // 3. Event horizon shadow & ultra-thin photon ring at b_shadow.
+    // 3. Crisp dark event horizon shadow & blazing concentric photon rings.
     if (b < bShadow) {
-        // Keep the front equatorial disk visible across the middle of the shadow.
+        float innerGlow = exp(-(bShadow - b) * 42.0) * 0.22;
+        float3 shadowTint = float3(0.18, 0.22, 0.32) * innerGlow;
         float frontKeep = inFront ? saturate(alpha) : 0.0;
-        col *= frontKeep;
+        col = col * frontKeep + shadowTint * (1.0 - frontKeep);
         alpha = 1.0;
     }
-    float photonRing = exp(-abs(b - bShadow) * 165.0) * (b >= bShadow * 0.96 ? 1.0 : 0.35);
-    col += float3(1.5, 1.25, 0.85) * photonRing * 1.35;
-    alpha = saturate(alpha + photonRing * 0.75);
+    float photonRing = exp(-abs(b - bShadow) * 145.0) * (b >= bShadow * 0.97 ? 1.0 : 0.45);
+    float outerRing = exp(-abs(b - bShadow * 1.38) * 180.0) * (abs(p.y) / max(b, 1e-4)) * 0.75;
+    col += float3(2.8, 2.6, 2.3) * photonRing * 1.6 + float3(1.8, 1.9, 2.2) * outerRing;
+    alpha = saturate(alpha + photonRing * 0.85 + outerRing * 0.65);
 
-    // Subtle soft gravitational glow around the Einstein ring.
-    float halo = exp(-max(b - bShadow, 0.0) * 18.0) * smoothstep(bShadow * 0.98, bShadow * 1.12, b);
-    col += float3(0.85, 0.50, 0.22) * halo * 0.16;
+    // Wide soft atmospheric bloom halo around the singularity.
+    float halo = exp(-max(b - bShadow, 0.0) * 9.5) * smoothstep(bShadow * 0.96, bShadow * 1.08, b);
+    col += float3(1.25, 0.85, 0.52) * halo * 0.34;
 
     return float4(col, alpha);
 }
@@ -397,7 +389,7 @@ float3 LEndSky(float3 d, bool withStars, float time) {
     float3 B = normalize(float3(B0.x * cb + B0.y * sb * 0.35 - B0.z * sb * 0.93,
                                 B0.y * cb - B0.x * sb * 0.35 + 0.06 * sin(orbitB * 0.9),
                                 B0.x * sb * 0.93 + B0.z * cb));
-    float3 col = float3(0.0028, 0.0030, 0.0052);
+    float3 col = float3(0.0012, 0.0014, 0.0024);
 
     // Subtle cosmic dust / horizon band.
     float streak = 0.86 + 0.14 * sin(d.y * 140.0 + LNoise3(float3(d.y * 30.0, 0.0, 0.0)) * 5.0);
@@ -433,7 +425,7 @@ float3 LEndSky(float3 d, bool withStars, float time) {
     float3 axis = normalize(float3(-0.28, 0.89, 0.36));
     float3 rX = normalize(cross(axis, float3(0.0, 0.0, 1.0) + float3(0.01, 0.0, 0.0)));
     float3 rZ = cross(axis, rX);
-    const float R = 0.30;
+    const float R = 0.46;
     float sinR = sin(R);
     float distCenter = 1.0 / sinR;             // planet center distance in units of planet radius = 1.0
     float3 center = P * distCenter;

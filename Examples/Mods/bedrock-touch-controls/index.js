@@ -99,6 +99,10 @@ function clearMove() {
   setMoveKey("a", false);
   setMoveKey("s", false);
   setMoveKey("d", false);
+  if (autoSprinting) {
+    autoSprinting = false;
+    if (!sprintToggled) game.touch.setKey("sprint", false);
+  }
   joyKnob = null;
 }
 
@@ -167,6 +171,7 @@ function updateDpad(zone, x, y) {
   setMoveKey("d", nx > dead);
 }
 
+let autoSprinting = false;
 function updateJoystick(originX, originY, x, y, radius) {
   const dx = x - originX;
   const dy = y - originY;
@@ -174,10 +179,20 @@ function updateJoystick(originX, originY, x, y, radius) {
   const dist = Math.hypot(dx, dy);
   const clamped = dist > radius ? radius / dist : 1;
   joyKnob = { ox: originX, oy: originY, x: originX + dx * clamped, y: originY + dy * clamped, r: radius };
+  const fwd = dy < -dead;
   setMoveKey("a", dx < -dead);
   setMoveKey("d", dx > dead);
-  setMoveKey("w", dy < -dead);
+  setMoveKey("w", fwd);
   setMoveKey("s", dy > dead);
+  // Intuitive mobile auto-sprint: push joystick into the outer forward zone to sprint automatically.
+  const wantAutoSprint = fwd && dist > radius * 0.72 && Math.abs(dx) < Math.abs(dy) * 0.9;
+  if (wantAutoSprint && !autoSprinting) {
+    autoSprinting = true;
+    game.touch.setKey("sprint", true);
+  } else if (!fwd && autoSprinting) {
+    autoSprinting = false;
+    if (!sprintToggled) game.touch.setKey("sprint", false);
+  }
 }
 
 function classifyTouch(zones, x, y) {
@@ -219,10 +234,60 @@ function drawOverlay() {
   const bd = hexAlpha("ffffff", Math.min(1, cfg.opacity + 0.2));
   const fg = hexAlpha("ffffff", Math.min(1, cfg.opacity + 0.35));
 
-  function drawButton(rect, label, pressed) {
+  function drawButton(rect, kind, pressed) {
     ui.canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, Math.min(6, rect.h * 0.18), pressed ? bgActive : bg);
     ui.canvas.strokeRect(rect.x, rect.y, rect.w, rect.h, bd, 1);
-    ui.canvas.text(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 - 4, fg, { align: "center", shadow: true });
+    const cx = rect.x + rect.w * 0.5;
+    const cy = rect.y + rect.h * 0.5;
+    const s = Math.min(rect.w, rect.h) * 0.24;
+    const sw = Math.max(1.2, Math.min(rect.w, rect.h) * 0.065);
+    switch (kind) {
+      case "sprint": // double forward chevron
+        ui.canvas.line(cx - s * 0.55, cy + s * 0.55, cx, cy - s * 0.05, fg, sw);
+        ui.canvas.line(cx, cy - s * 0.05, cx + s * 0.55, cy + s * 0.55, fg, sw);
+        ui.canvas.line(cx - s * 0.55, cy + s * 0.05, cx, cy - s * 0.55, fg, sw);
+        ui.canvas.line(cx, cy - s * 0.55, cx + s * 0.55, cy + s * 0.05, fg, sw);
+        break;
+      case "jump": // upward chevron
+        ui.canvas.line(cx - s * 0.7, cy + s * 0.35, cx, cy - s * 0.45, fg, sw);
+        ui.canvas.line(cx, cy - s * 0.45, cx + s * 0.7, cy + s * 0.35, fg, sw);
+        break;
+      case "sneak": // downward chevron
+        ui.canvas.line(cx - s * 0.7, cy - s * 0.35, cx, cy + s * 0.45, fg, sw);
+        ui.canvas.line(cx, cy + s * 0.45, cx + s * 0.7, cy - s * 0.35, fg, sw);
+        break;
+      case "attack": // diagonal sword / pick slash + small hilt
+        ui.canvas.line(cx - s * 0.65, cy + s * 0.65, cx + s * 0.65, cy - s * 0.65, fg, sw);
+        ui.canvas.line(cx - s * 0.55, cy + s * 0.15, cx - s * 0.15, cy + s * 0.55, fg, sw);
+        break;
+      case "use": // isometric cube / place block
+        ui.canvas.strokeRect(cx - s * 0.55, cy - s * 0.45, s * 1.1, s * 1.0, fg, sw);
+        ui.canvas.line(cx - s * 0.55, cy - s * 0.45, cx, cy - s * 0.72, fg, sw);
+        ui.canvas.line(cx + s * 0.55, cy - s * 0.45, cx, cy - s * 0.72, fg, sw);
+        ui.canvas.line(cx, cy - s * 0.15, cx, cy + s * 0.55, fg, sw);
+        break;
+      case "pause": // two vertical bars
+        ui.canvas.rect(cx - s * 0.55, cy - s * 0.6, s * 0.35, s * 1.2, fg);
+        ui.canvas.rect(cx + s * 0.2, cy - s * 0.6, s * 0.35, s * 1.2, fg);
+        break;
+      case "chat": // speech bubble
+        ui.canvas.roundedRect(cx - s * 0.75, cy - s * 0.55, s * 1.5, s * 0.95, 2, hexAlpha("ffffff", 0.0));
+        ui.canvas.strokeRect(cx - s * 0.75, cy - s * 0.55, s * 1.5, s * 0.95, fg, sw);
+        ui.canvas.line(cx - s * 0.3, cy + s * 0.4, cx - s * 0.5, cy + s * 0.75, fg, sw);
+        break;
+      case "cam": // eye / camera lens
+        ui.canvas.strokeCircle(cx, cy, s * 0.65, fg, sw);
+        ui.canvas.circle(cx, cy, s * 0.26, fg);
+        break;
+      case "inv": // 3 horizontal dots
+        ui.canvas.circle(cx - s * 0.65, cy, s * 0.22, fg);
+        ui.canvas.circle(cx, cy, s * 0.22, fg);
+        ui.canvas.circle(cx + s * 0.65, cy, s * 0.22, fg);
+        break;
+      default:
+        ui.canvas.text(kind, cx, cy - 4, fg, { align: "center", shadow: true });
+        break;
+    }
   }
 
   ui.canvas.begin("bedrock_touch");
@@ -246,15 +311,15 @@ function drawOverlay() {
     ui.canvas.circle(kx, ky, r * 0.42, joyKnob ? bgActive : fg);
   }
 
-  drawButton(z.sprint, "RUN", sprintToggled);
-  drawButton(z.jump, "JMP", heldActions.jump);
-  drawButton(z.sneak, "DN", sneakToggled);
-  drawButton(z.attack, "HIT", heldActions.attack);
-  drawButton(z.use, "USE", heldActions.use);
-  drawButton(z.pause, "||", false);
-  drawButton(z.chat, "MSG", false);
-  drawButton(z.perspective, "CAM", false);
-  drawButton(z.inventory, "...", false);
+  drawButton(z.sprint, "sprint", sprintToggled || autoSprinting);
+  drawButton(z.jump, "jump", heldActions.jump);
+  drawButton(z.sneak, "sneak", sneakToggled);
+  drawButton(z.attack, "attack", heldActions.attack);
+  drawButton(z.use, "use", heldActions.use);
+  drawButton(z.pause, "pause", false);
+  drawButton(z.chat, "chat", false);
+  drawButton(z.perspective, "cam", false);
+  drawButton(z.inventory, "inv", false);
 
   ui.canvas.end();
 }
