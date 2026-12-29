@@ -385,16 +385,18 @@ float4 LSaturnRing(float rNorm) {
 /// The End: deep void with gravitationally lensed stars, a Saturn-style banded gas giant with tilted multi-band
 /// rings (Cassini Division + Encke Gap + mutual planet/ring shadows), and an Interstellar-inspired Gargantua black hole.
 float3 LEndSky(float3 d, bool withStars, float time) {
-    // Slowly orbit both Saturn and Gargantua across the End skybox.
-    float orbitP = time * 0.012;
+    // Orbit Saturn and Gargantua at different speeds in opposite directions on tilted planes.
+    float orbitP = time * 0.015;
     float cp = cos(orbitP), sp = sin(orbitP);
     float3 P0 = L_END_PLANET_DIR;
-    float3 P = normalize(float3(P0.x * cp - P0.z * sp, P0.y + 0.05 * sin(orbitP * 0.7), P0.x * sp + P0.z * cp));
+    float3 P = normalize(float3(P0.x * cp - P0.z * sp, P0.y + 0.08 * sin(orbitP * 0.8), P0.x * sp + P0.z * cp));
 
-    float orbitB = time * 0.008;
+    float orbitB = -time * 0.007;
     float cb = cos(orbitB), sb = sin(orbitB);
-    float3 B0 = normalize(float3(-0.56, 0.30, 0.77));   // Gargantua black hole across the sky from Saturn
-    float3 B = normalize(float3(B0.x * cb - B0.z * sb, B0.y + 0.04 * cos(orbitB * 0.6), B0.x * sb + B0.z * cb));
+    float3 B0 = normalize(float3(-0.56, 0.30, 0.77));   // Gargantua black hole on a retrograde orbit
+    float3 B = normalize(float3(B0.x * cb + B0.y * sb * 0.35 - B0.z * sb * 0.93,
+                                B0.y * cb - B0.x * sb * 0.35 + 0.06 * sin(orbitB * 0.9),
+                                B0.x * sb * 0.93 + B0.z * cb));
     float3 col = float3(0.0028, 0.0030, 0.0052);
 
     // Subtle cosmic dust / horizon band.

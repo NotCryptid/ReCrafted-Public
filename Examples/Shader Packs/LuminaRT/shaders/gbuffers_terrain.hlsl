@@ -540,14 +540,15 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     }
     uint layer = uint(i.uvw.z + 0.5);
     uint mat = LMaterial(frame, layer);
+    bool isLeaf = (mat == MAT_LEAVES);
     if (lod != 0 && mat != MAT_SNOW) mat = MAT_STANDARD;   // distant snow keeps the near snow's brightness
     bool bladeCard = (i.flags & FLAG_BLADE) != 0u;
     bool leafCard = (i.flags & FLAG_LEAFCARD) != 0u;
     bool card = bladeCard || leafCard;
     if (bladeCard) mat = MAT_GRASS;
-    bool clump = (mat == MAT_LEAVES) && i.dist < 28.0 && LEAF_CLUMPS && !card;   // beyond this the canopy is a smooth, solid filtered surface
-    // Far canopy: soften harsh per-block contrast without flattening all shading.
-    float farLeaf = (mat == MAT_LEAVES && !card) ? smoothstep(20.0, 64.0, i.dist) : 0.0;
+    bool clump = isLeaf && i.dist < 24.0 && LEAF_CLUMPS && !card && lod == 0;   // beyond 24m use the regular leaf texture directly
+    // Far canopy: keep regular leaf shading clean without flattening it out.
+    float farLeaf = (isLeaf && !card) ? smoothstep(24.0, 64.0, i.dist) : 0.0;
     float4 c;
     if (bladeCard) {
         float3 brgb;
@@ -563,14 +564,9 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
         return gd;
     }
 #endif
-    if (!clump && mat == MAT_LEAVES && !card && i.dist > 18.0) {
-        // Distant leaves: blend toward the mip-filtered texture and solidify coverage so alpha-test never creates speckled holes or aliasing.
-        Texture2DArray<float4> lt = ResourceDescriptorHeap[g_root.blockTextures];
-        float lw = smoothstep(18.0, 34.0, i.dist);
-        float4 lf = lt.SampleLevel(g_linearClamp, i.uvw, lerp(0.5, 3.0, lw));
-        float3 solidLeaf = (lf.rgb / max(lf.a, 0.25)) * i.tint;
-        c.rgb = lerp(c.rgb, solidLeaf, lw);
-        c.a = lerp(c.a, max(saturate(lf.a * 2.4), lw), lw);
+    if (!clump && isLeaf && !card && (lod != 0 || i.dist >= 24.0)) {
+        // Use the regular leaf texture cleanly (keep interior opaque so distant canopies stay crisp and solid).
+        c.a = 1.0;
     }
     if (!clump && c.a < 0.5) discard;
     float3 albedo = max(c.rgb, 0.0);
