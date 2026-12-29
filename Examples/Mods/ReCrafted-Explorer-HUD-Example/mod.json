@@ -1,0 +1,8 @@
+{
+  "modID": "com.recrafted.examples.explorer_hud",
+  "name": "Explorer HUD",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Coordinates, biome, heading and a marker to find your way back.",
+  "permissions": []
+}

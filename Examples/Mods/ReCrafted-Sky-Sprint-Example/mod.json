@@ -1,0 +1,71 @@
+{
+  "modID": "com.recrafted.examples.sky_sprint",
+  "name": "Sky Sprint",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Custom game: a parkour race against the clock, high above a flat world.",
+  "main.server": "Server/main.js",
+  "permissions": ["world.write", "commands"],
+  "onlyInGames": true,
+  "games": [
+    {
+      "id": "sky_sprint",
+      "name": "Sky Sprint",
+      "description": "Jump from block to block and reach the finish as fast as you can.",
+      "icon": "feather",
+      "entryFunction": "skySprint",
+      "gameModes": [
+        {
+          "base": "adventure",
+          "id": "race",
+          "name": "Race",
+          "description": "No building and no breaking, only jumping.",
+          "icon": "leather_boots"
+        }
+      ],
+      "worldTypes": [
+        {
+          "base": "superflat",
+          "id": "meadow",
+          "name": "Meadow",
+          "description": "Flat grass with the course in the sky.",
+          "icon": "grass_block",
+          "layers": ["bedrock", "2*dirt", "grass_block"]
+        }
+      ],
+      "world": {
+        "difficulty": "peaceful",
+        "structures": false,
+        "bonusChest": false,
+        "gameRules": {
+          "fall_damage": false,
+          "spawn_mobs": false
+        },
+        "locked": ["worldType", "difficulty", "structures", "bonusChest", "gameRules"]
+      },
+      "options": [
+        {
+          "type": "slider",
+          "id": "stages",
+          "label": "Stages",
+          "description": "Each stage ends at a checkpoint.",
+          "min": 2,
+          "max": 8,
+          "step": 1,
+          "default": 4
+        },
+        {
+          "type": "choice",
+          "id": "jumps",
+          "label": "Jumps",
+          "options": [
+            { "value": "easy", "label": "Easy" },
+            { "value": "normal", "label": "Normal" },
+            { "value": "hard", "label": "Hard" }
+          ],
+          "default": "normal"
+        }
+      ]
+    }
+  ]
+}

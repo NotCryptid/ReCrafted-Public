@@ -1,0 +1,8 @@
+{
+  "modID": "com.recrafted.examples.vein_miner",
+  "name": "Vein Miner",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Break one log or ore and the whole tree trunk or vein comes with it.",
+  "permissions": ["events", "world.write", "commands"]
+}

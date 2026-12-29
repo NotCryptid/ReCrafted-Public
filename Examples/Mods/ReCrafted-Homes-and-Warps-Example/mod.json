@@ -1,0 +1,8 @@
+{
+  "modID": "com.recrafted.examples.homes",
+  "name": "Homes and Warps",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "/sethome and /home for yourself, /warp for places everyone can visit.",
+  "permissions": ["commands"]
+}
