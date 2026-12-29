@@ -285,7 +285,10 @@ float4 LEndBlackHole(float3 d, float3 center) {
     const float bShadow = 0.095;
     const float rDiskIn = bShadow * 1.06;
     const float rDiskOut = bShadow * 4.25;
-    if (b > rDiskOut * 1.3) return float4(0.0, 0.0, 0.0, 0.0);
+    const float rMax = rDiskOut * 1.35;
+    if (b > rMax) return float4(0.0, 0.0, 0.0, 0.0);
+    // Smooth outer window so bloom & alpha hit exact 0.0 well before the bounding radius (eliminates stippled cutoff halo).
+    float outerWindow = 1.0 - smoothstep(bShadow * 2.5, rMax, b);
 
     float3 col = float3(0.0, 0.0, 0.0);
     float alpha = 0.0;
@@ -299,8 +302,7 @@ float4 LEndBlackHole(float3 d, float3 center) {
         float tR = saturate((rP - rDiskIn) / (rDiskOut - rDiskIn));
         float ang = atan2(pDisk.y, pDisk.x);
         float kepler = ang + 2.4 * pow(max(rP / rDiskIn, 0.5), -1.35);
-        float streak = 0.68 + 0.32 * LNoise3(float3(rP * 32.0, kepler * 2.0, 0.7));
-        streak *= 0.80 + 0.20 * sin(rP * 140.0 + kepler * 2.5);
+        float streak = 0.72 + 0.28 * LNoise3(float3(rP * 24.0, kepler * 1.8, 0.7));
         float vBeta = 0.32 * pow(max(rP / rDiskIn, 1.0), -0.5) * (-p.x / max(rP, 1e-4));
         float beam = pow(clamp(1.0 + vBeta, 0.55, 1.48), 1.85);
         float radialFade = smoothstep(rDiskIn * 0.90, rDiskIn * 1.05, rP) * pow(1.0 - tR, 1.65);
@@ -328,12 +330,10 @@ float4 LEndBlackHole(float3 d, float3 center) {
         }
     }
 
-    // 3. Crisp dark event horizon shadow & blazing concentric photon rings.
+    // 3. Pure black event horizon shadow & blazing concentric photon rings.
     if (b < bShadow) {
-        float innerGlow = exp(-(bShadow - b) * 42.0) * 0.22;
-        float3 shadowTint = float3(0.18, 0.22, 0.32) * innerGlow;
         float frontKeep = inFront ? saturate(alpha) : 0.0;
-        col = col * frontKeep + shadowTint * (1.0 - frontKeep);
+        col *= frontKeep;
         alpha = 1.0;
     }
     float photonRing = exp(-abs(b - bShadow) * 145.0) * (b >= bShadow * 0.97 ? 1.0 : 0.45);
@@ -341,11 +341,12 @@ float4 LEndBlackHole(float3 d, float3 center) {
     col += float3(2.8, 2.6, 2.3) * photonRing * 1.6 + float3(1.8, 1.9, 2.2) * outerRing;
     alpha = saturate(alpha + photonRing * 0.85 + outerRing * 0.65);
 
-    // Wide soft atmospheric bloom halo around the singularity.
-    float halo = exp(-max(b - bShadow, 0.0) * 9.5) * smoothstep(bShadow * 0.96, bShadow * 1.08, b);
-    col += float3(1.25, 0.85, 0.52) * halo * 0.34;
+    // Smooth atmospheric bloom halo faded cleanly to zero before rMax.
+    float halo = exp(-max(b - bShadow, 0.0) * 11.0) * smoothstep(bShadow * 0.98, bShadow * 1.08, b) * outerWindow;
+    col += float3(1.25, 0.85, 0.52) * halo * 0.30;
+    col *= (b < bShadow) ? 1.0 : outerWindow;
 
-    return float4(col, alpha);
+    return float4(col, saturate(alpha * ((b < bShadow) ? 1.0 : outerWindow)));
 }
 
 /// Evaluates Saturn-style ring optical depth & icy-gold color at radius `rNorm` (1.0 = planet radius).
@@ -396,23 +397,12 @@ float3 LEndSky(float3 d, bool withStars, float time) {
     float band = exp(-abs(d.y - 0.015) * 14.0) * smoothstep(-0.16, 0.0, d.y);
     col += float3(0.32, 0.28, 0.24) * band * streak * 0.28;
 
-    // Stars with subtle gravitational deflection around the black hole.
+    // Stars fade cleanly out inside the black hole halo so deflected stars never leave stray pixel speckles around Gargantua.
     if (withStars) {
-        float3 sd = d;
-        float bDot = dot(d, B);
-        if (bDot > 0.75) {
-            float3 off = d - B * bDot;
-            float r = length(off);
-            const float bS = 0.078;
-            if (r > bS * 0.95) {
-                float rs = bS / 2.598;
-                float defl = 1.6 * (rs / max(r, bS));
-                sd = normalize(d - normalize(off + 1e-6) * defl * 0.055);
-            }
-        }
-        float3 st = LEndStars(sd);
+        float starFade = smoothstep(0.14, 0.38, length(d - B));
+        float3 st = LEndStars(d);
         float g = LLuma(st);
-        col += (float3(g, g, g) * 0.82 + st * 0.18) * 1.9 * saturate(1.0 - band * 1.5);
+        col += (float3(g, g, g) * 0.82 + st * 0.18) * 1.9 * saturate(1.0 - band * 1.5) * starFade;
     }
 
     // Gargantua black hole.
@@ -421,9 +411,11 @@ float3 LEndSky(float3 d, bool withStars, float time) {
 
     // Saturn-like ringed gas giant.
     float3 Lp = normalize(float3(0.76, 0.28, -0.22));
-    // Tilted planet/ring frame (planet spin axis ~26.7 deg).
-    float3 axis = normalize(float3(-0.28, 0.89, 0.36));
-    float3 rX = normalize(cross(axis, float3(0.0, 0.0, 1.0) + float3(0.01, 0.0, 0.0)));
+    // Build the planet spin axis in Saturn's local frame so the rings always tilt TOWARD the player as Saturn orbits.
+    float3 pRight = normalize(cross(float3(0.0, 1.0, 0.0), P));
+    float3 pUp = cross(P, pRight);
+    float3 axis = normalize(pUp * 0.80 - P * 0.56 + pRight * 0.22);
+    float3 rX = normalize(cross(axis, P + float3(0.01, 0.0, 0.0)));
     float3 rZ = cross(axis, rX);
     const float R = 0.46;
     float sinR = sin(R);
