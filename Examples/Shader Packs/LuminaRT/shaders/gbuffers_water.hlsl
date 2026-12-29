@@ -127,18 +127,21 @@ VSOut TerrainVS(uint vid : SV_VertexID) {
     return o;
 }
 
-// Procedural ripple height field; returns the surface slope (dh/dx, dh/dz).
+// Procedural ripple height field; returns smooth surface slope (dh/dx, dh/dz).
 float2 RippleSlope(float2 p, float t) {
     float2 s = 0.0;
-    // Large, slow swell
-    float2 d1 = normalize(float2(0.86, 0.51)), d2 = normalize(float2(-0.38, 0.92)), d3 = normalize(float2(0.12, -0.99)), d4 = normalize(float2(-0.95, -0.31));
+    float2 d1 = normalize(float2(0.86, 0.51)), d2 = normalize(float2(-0.38, 0.92));
+    float2 d3 = normalize(float2(0.24, -0.97)), d4 = normalize(float2(-0.92, -0.39));
     float ph;
-    ph = dot(p, d1) * 0.55 + t * 0.9;  s += d1 * cos(ph) * 0.55 * 0.55;
-    ph = dot(p, d2) * 0.95 + t * 1.25; s += d2 * cos(ph) * 0.38 * 0.95;
-    // Fine, fast ripples
-    ph = dot(p, d3) * 2.3 + t * 2.1 + sin(dot(p, d1) * 0.8) * 1.6;  s += d3 * cos(ph) * 0.20 * 2.3;
-    ph = dot(p, d4) * 3.7 - t * 2.6 + sin(dot(p, d2) * 1.3) * 1.2;  s += d4 * cos(ph) * 0.12 * 3.7;
-    ph = dot(p, d1 + d3) * 6.1 + t * 3.3;                            s += normalize(d1 + d3) * cos(ph) * 0.06 * 6.1;
+    // Broad rolling swells
+    ph = dot(p, d1) * 0.42 + t * 0.85;  s += d1 * cos(ph) * 0.14;
+    ph = dot(p, d2) * 0.72 + t * 1.15;  s += d2 * cos(ph) * 0.11;
+    // Gentle mid-frequency waves
+    ph = dot(p, d3) * 1.45 + t * 1.75 + sin(dot(p, d1) * 0.6) * 0.9; s += d3 * cos(ph) * 0.075;
+    ph = dot(p, d4) * 2.15 - t * 2.10 + sin(dot(p, d2) * 0.9) * 0.7; s += d4 * cos(ph) * 0.045;
+    // Subtle capillary detail
+    float2 d5 = normalize(d1 + d3);
+    ph = dot(p, d5) * 3.4 + t * 2.5;    s += d5 * cos(ph) * 0.024;
     return s;
 }
 
@@ -334,7 +337,7 @@ float4 WaterColor(VSOut i) {
     }
 
     float ndv = saturate(dot(n, V));
-    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 3.2);   // grazing views of far water turn into a mirror
+    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 4.8);   // physical Schlick Fresnel: clear looking down, glassy mirror at grazing angles
     float3 R = reflect(-V, n);
     if (R.y < 0.02) R.y = 0.02 + (0.02 - R.y) * 0.3;   // never reflect below the horizon
     R = normalize(R);
@@ -355,49 +358,46 @@ float4 WaterColor(VSOut i) {
     }
 #endif
 
-    // Sun glitter: GGX lobe around the mirror direction, broken up by the ripples
+    // Sun glitter: clean GGX highlight around the mirror direction
     float3 H = normalize(key.dir + V);
     float ndh = saturate(dot(n, H));
-    float rough = clamp(0.04 + roughSlope * 0.9, 0.03, 0.35);
+    float rough = clamp(0.035 + roughSlope * 0.45, 0.03, 0.22);
     float a2 = rough * rough * rough * rough;
     float dd = ndh * ndh * (a2 - 1.0) + 1.0;
     float D = a2 / (L_PI * dd * dd + 1e-6);
     float3 glitter = 0.0;
 #if WATER_CAUSTICS
-    glitter = key.color * min(D, 1200.0) * 0.012 * saturate(dot(n, key.dir)) * (0.02 + 0.98 * pow(1.0 - saturate(dot(V, H)), 5.0));
+    glitter = key.color * min(D, 160.0) * 0.010 * saturate(dot(n, key.dir)) * (0.02 + 0.98 * pow(1.0 - saturate(dot(V, H)), 5.0));
 #endif
     glitter *= smoothstep(0.0, 0.08, key.dir.y) * skyVis;
 
-    // Body colour (Beer-Lambert): light is absorbed with depth, red first; the biome tint decides what is scattered back.
-    // Shallows stay clear and show the lit floor, deeper water gains a rich tinted body and goes nearly opaque and dark.
+    // Body colour (Beer-Lambert): crisp turquoise-azure shallows transitioning to deep sapphire water.
     float tintK = float(WATER_DEPTH_TINT);
-    float sigmaA = lerp(0.95, 0.30, saturate(float(WATER_CLARITY)));            // opacity per block of depth
+    float sigmaA = lerp(0.75, 0.22, saturate(float(WATER_CLARITY)));            // opacity per block of depth
     float3 amb = LAmbient(float3(0, 1, 0), frame, key);
     float3 tintC = c.rgb;
-    float3 skyIn = amb * lerp(0.15, 1.0, skyVis) + key.color * 0.3 * saturate(key.dir.y) * skyVis;
-    float3 absorb = exp(-depthBelow * float3(0.55, 0.17, 0.10) * tintK);
-    float3 deepCol = tintC * float3(0.20, 0.55, 0.70) * (skyIn * 0.40 + 0.022 * saturate(key.dir.y * 2.0 + 0.4)) + tintC * 0.006;
-    float dl = LLuma(deepCol);
-    deepCol = max(lerp(float3(dl, dl, dl), deepCol, 1.0 + 0.45 * tintK), 0.0);
-    deepCol *= lerp(1.0, 0.45, saturate((depthBelow - 4.0) / 22.0));            // the abyss darkens
-    float3 floorLit = floorAlb * skyIn * 0.9 * absorb;
-    float3 body = lerp(deepCol, floorLit + deepCol * (1.0 - absorb) * 0.7, sawFloor ? saturate(absorb.g * 1.1) : 0.0);
-    // sun-lit shallows glow turquoise (light scattered by the water column over a bright floor)
-    float shallowGlow = exp(-depthBelow * 0.55) * saturate(key.dir.y) * skyVis;
-    body += tintC * float3(0.15, 0.85, 0.75) * key.color * shallowGlow * 0.10;
-    // thin wave crests against a low sun transmit a little light
-    float backlit = pow(saturate(dot(-V, key.dir) * 0.5 + 0.5), 4.0) * saturate(roughSlope * 2.0) * saturate(key.dir.y * 3.0);
-    body += tintC * float3(0.2, 0.9, 0.7) * key.color * backlit * 0.12 * skyVis;
+    float3 skyIn = amb * lerp(0.20, 1.0, skyVis) + key.color * 0.35 * saturate(key.dir.y) * skyVis;
+    float3 absorb = exp(-depthBelow * float3(0.45, 0.14, 0.07) * tintK);
+    float3 azure = lerp(float3(0.04, 0.28, 0.46), tintC * float3(0.26, 0.72, 0.92), 0.45);
+    float3 deepCol = azure * (skyIn * 0.72 + 0.025 * saturate(key.dir.y * 2.0 + 0.4));
+    deepCol *= lerp(1.0, 0.55, saturate((depthBelow - 4.0) / 22.0));
+    float3 floorLit = floorAlb * skyIn * 0.95 * absorb;
+    float3 body = lerp(deepCol, floorLit + deepCol * (1.0 - absorb) * 0.55, sawFloor ? saturate(absorb.g * 1.15) : 0.0);
+    // Sunlit shallows scatter crisp turquoise light
+    float shallowGlow = exp(-depthBelow * 0.45) * saturate(key.dir.y) * skyVis;
+    body += float3(0.08, 0.65, 0.72) * key.color * shallowGlow * 0.12;
+    // Thin wave crests against a low sun transmit a touch of aquamarine
+    float backlit = pow(saturate(dot(-V, key.dir) * 0.5 + 0.5), 4.0) * saturate(roughSlope * 2.4) * saturate(key.dir.y * 3.0);
+    body += float3(0.12, 0.78, 0.72) * key.color * backlit * 0.14 * skyVis;
 
     if (sideFace) {
-        // lit, translucent water seen from the side (a pool wall, the face of a lake above a shore): sky-tinted body, no dark navy slab
-        float3 tintN = tintC / max(max(tintC.r, tintC.g), max(tintC.b, 1e-3));   // the hue of the biome water without its (very dark) value
-        body = lerp(float3(0.38, 0.78, 0.92), tintN * 0.9, 0.35) * (skyIn * 0.95 + 0.012) + deepCol * 0.25;
+        float3 tintN = tintC / max(max(tintC.r, tintC.g), max(tintC.b, 1e-3));
+        body = lerp(float3(0.16, 0.62, 0.86), tintN * 0.85, 0.30) * (skyIn * 0.95 + 0.015) + deepCol * 0.25;
     }
     float reflGlow = ringGlow;
-    float reflW = saturate(fresnel * 1.15) * lerp(0.35, 1.0, skyVis);
+    float reflW = saturate(fresnel * 1.05) * lerp(0.40, 1.0, skyVis);
     float3 lit = lerp(body, refl, reflW) + glitter;
-    lit += (env * 0.35 + key.color * 0.06 * skyVis + 0.015) * reflGlow;   // ripple crests catch the sky
+    lit += (env * 0.32 + key.color * 0.05 * skyVis + 0.012) * reflGlow;
 
     float vanillaFog = LVanillaFog(dist, frame);
     if (frame.settings.z > 0.5 || frame.fogColor.w > 0.5)

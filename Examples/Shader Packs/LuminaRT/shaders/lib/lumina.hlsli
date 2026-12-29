@@ -384,9 +384,17 @@ float4 LSaturnRing(float rNorm) {
 
 /// The End: deep void with gravitationally lensed stars, a Saturn-style banded gas giant with tilted multi-band
 /// rings (Cassini Division + Encke Gap + mutual planet/ring shadows), and an Interstellar-inspired Gargantua black hole.
-float3 LEndSky(float3 d, bool withStars) {
-    float3 P = L_END_PLANET_DIR;
-    float3 B = normalize(float3(-0.56, 0.30, 0.77));   // Gargantua black hole across the sky from Saturn
+float3 LEndSky(float3 d, bool withStars, float time) {
+    // Slowly orbit both Saturn and Gargantua across the End skybox.
+    float orbitP = time * 0.012;
+    float cp = cos(orbitP), sp = sin(orbitP);
+    float3 P0 = L_END_PLANET_DIR;
+    float3 P = normalize(float3(P0.x * cp - P0.z * sp, P0.y + 0.05 * sin(orbitP * 0.7), P0.x * sp + P0.z * cp));
+
+    float orbitB = time * 0.008;
+    float cb = cos(orbitB), sb = sin(orbitB);
+    float3 B0 = normalize(float3(-0.56, 0.30, 0.77));   // Gargantua black hole across the sky from Saturn
+    float3 B = normalize(float3(B0.x * cb - B0.z * sb, B0.y + 0.04 * cos(orbitB * 0.6), B0.x * sb + B0.z * cb));
     float3 col = float3(0.0028, 0.0030, 0.0052);
 
     // Subtle cosmic dust / horizon band.
@@ -428,12 +436,12 @@ float3 LEndSky(float3 d, bool withStars) {
     float distCenter = 1.0 / sinR;             // planet center distance in units of planet radius = 1.0
     float3 center = P * distCenter;
 
-    // Analytic ray-sphere intersection (planet radius = 1).
-    float bSph = dot(-center, d);
+    // Analytic ray-sphere intersection (planet radius = 1, centered strictly at `center`).
+    float bSph = dot(center, d);
     float cSph = dot(center, center) - 1.0;
     float disc = bSph * bSph - cSph;
     bool hitPlanet = disc > 0.0 && bSph > 0.0;
-    float tPlanet = hitPlanet ? (-bSph - sqrt(max(disc, 0.0))) : 1e9;
+    float tPlanet = hitPlanet ? (bSph - sqrt(max(disc, 0.0))) : 1e9;
 
     // Analytic ray-plane intersection with the equatorial ring plane (normal = axis).
     float denom = dot(d, axis);
@@ -464,17 +472,36 @@ float3 LEndSky(float3 d, bool withStars) {
     if (hitPlanet) {
         float3 pHit = d * tPlanet - center;
         float3 n = normalize(pHit);
-        // Planet latitude/longitude in Saturn's tilted frame for zonal jet bands & eddies.
+        // Planet latitude/longitude in Saturn's tilted frame with slow rotation and turbulent zonal jets.
         float lat = asin(clamp(dot(n, axis), -1.0, 1.0));
-        float lon = atan2(dot(n, rZ), dot(n, rX));
-        float eddy = LNoise3(float3(lon * 2.5, lat * 9.0, 1.7)) * 0.55 + LNoise3(float3(lon * 6.0, lat * 18.0, 4.1)) * 0.45;
-        float jetLat = lat + (eddy - 0.5) * 0.065;
-        float bands = 0.5 + 0.5 * sin(jetLat * 26.0) * 0.55 + 0.5 * sin(jetLat * 54.0 + eddy * 2.0) * 0.25;
-        float3 cCream = float3(0.76, 0.67, 0.48);
-        float3 cOchre = float3(0.56, 0.44, 0.27);
-        float3 cPolar = float3(0.32, 0.34, 0.38);
-        float3 albedo = lerp(cOchre, cCream, saturate(bands));
-        albedo = lerp(albedo, cPolar, smoothstep(0.95, 1.38, abs(lat)));
+        float lon = atan2(dot(n, rZ), dot(n, rX)) + time * 0.025;
+        // Multi-octave sheared atmospheric turbulence along zonal bands.
+        float swirl = LNoise3(float3(lon * 1.8, lat * 6.5, 0.9)) * 0.50
+                    + LNoise3(float3(lon * 4.2 + 2.1, lat * 14.0, 3.3)) * 0.32
+                    + LNoise3(float3(lon * 9.0 + 5.7, lat * 28.0, 7.1)) * 0.18;
+        float fineTurb = LNoise3(float3(lon * 14.0 + swirl * 1.6, lat * 42.0, 11.4));
+        float jetLat = lat + (swirl - 0.5) * 0.055 + (fineTurb - 0.5) * 0.018;
+
+        // Rich Saturn latitude palette: pale cream equator, warm butterscotch/ochre belts, muted slate-blue poles.
+        float b1 = sin(jetLat * 22.0);
+        float b2 = sin(jetLat * 48.0 + swirl * 2.2);
+        float b3 = sin(jetLat * 92.0 - fineTurb * 1.4);
+        float bandT = saturate(0.50 + 0.32 * b1 + 0.14 * b2 + 0.06 * b3);
+        float3 cEqCream = float3(0.88, 0.79, 0.60);
+        float3 cButter = float3(0.74, 0.59, 0.39);
+        float3 cCaramel = float3(0.52, 0.38, 0.24);
+        float3 cPolar = float3(0.28, 0.32, 0.38);
+        float3 albedo = lerp(cButter, cEqCream, smoothstep(0.35, 0.90, bandT));
+        albedo = lerp(cCaramel, albedo, smoothstep(0.05, 0.55, bandT));
+        // Subtle equatorial bright zone & fine cloud wisps.
+        albedo *= 0.92 + 0.14 * smoothstep(0.38, 0.0, abs(lat));
+        albedo *= 0.92 + 0.16 * fineTurb;
+        // Soft oval storm eddy in the southern hemisphere.
+        float dLon = atan2(sin(lon - 1.15), cos(lon - 1.15));
+        float storm = exp(-(pow(dLon / 0.22, 2.0) + pow((lat + 0.34) / 0.085, 2.0)));
+        albedo = lerp(albedo, float3(0.86, 0.66, 0.46), storm * 0.55);
+        // Polar darkening / cool haze.
+        albedo = lerp(albedo, cPolar, smoothstep(0.92, 1.42, abs(lat)));
 
         // Ring-on-planet shadow: trace from pHit toward Lp to the ring plane.
         float pRingShadow = 1.0;
@@ -487,12 +514,16 @@ float3 LEndSky(float3 d, bool withStars) {
             }
         }
 
-        // Lambert + soft atmospheric terminator + Rayleigh limb scattering.
+        // Lambert + limb darkening + soft atmospheric terminator + Rayleigh limb scattering.
         float ndl = saturate(dot(n, Lp));
+        float ndv = saturate(dot(n, -d));
+        float limbDark = pow(ndv, 0.32);
         float wrap = smoothstep(-0.18, 0.85, dot(n, Lp));
-        float3 body = albedo * (0.04 + 0.96 * (ndl * 0.72 + wrap * 0.28) * pRingShadow);
-        float fres = pow(saturate(1.0 - max(dot(n, -d), 0.0)), 3.2);
-        body += float3(0.52, 0.58, 0.74) * fres * (0.12 + 0.88 * wrap) * 0.48;
+        // Gentle icy ring-shine on the night hemisphere.
+        float3 ringShine = float3(0.28, 0.25, 0.21) * 0.09 * (1.0 - abs(dot(n, axis)));
+        float3 body = albedo * limbDark * (0.03 + 0.97 * (ndl * 0.74 + wrap * 0.26) * pRingShadow) + albedo * ringShine;
+        float fres = pow(saturate(1.0 - ndv), 3.6);
+        body += float3(0.56, 0.64, 0.82) * fres * (0.10 + 0.90 * wrap) * 0.52;
         col = body;
     } else if (dot(d, P) > 0.0) {
         // Soft atmospheric halo just outside the planet limb.
@@ -533,7 +564,7 @@ float3 LNetherSky(float3 d, ConstantBuffer<FrameConstants> frame) {
 /// Sky radiance in direction `d` (without sun/moon discs): used by the sky pass, reflections and fog.
 float3 LSky(float3 d, ConstantBuffer<FrameConstants> frame, int nv, int nl) {
     uint dim = LDimension(frame);
-    if (dim == 2u) return LEndSky(d, false);
+    if (dim == 2u) return LEndSky(d, false, frame.fog.z);
     if (dim == 1u) return LNetherSky(d, frame);
     float3 sun = normalize(frame.sun.xyz);
     float3 moon = normalize(frame.moon.xyz);

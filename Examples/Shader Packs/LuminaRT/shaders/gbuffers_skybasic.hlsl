@@ -65,7 +65,7 @@ float4 SkyPS(VSOut i) : SV_Target0 {
 
     float3 sky;
     if (dim == 2u) {
-        sky = LEndSky(dir, true);
+        sky = LEndSky(dir, true, frame.fog.z);
         return float4(sky / L_SCENE_K, L_SCENE_A);
     }
     if (dim == 1u) {

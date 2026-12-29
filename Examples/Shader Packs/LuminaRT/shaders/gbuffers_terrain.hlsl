@@ -446,7 +446,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
     Texture2DArray<float4> atlas = ResourceDescriptorHeap[g_root.blockTextures];
     float3 cell0 = floor(wp - N * 0.5);
     float lod = clamp(log2(max(dist, 1.0) * 0.18), 0.0, 3.0);
-    int nCards = dist < 26.0 ? 14 : (dist < 44.0 ? 10 : 7);   // fewer cards per cell far away: same coverage statistics, less work
+    int nCards = dist < 20.0 ? 12 : 9;   // fluffy close up; hand off smoothly to mip-filtered solid canopy beyond 28m
     float best = 1e9;
     bool found = false;
     [loop]
@@ -484,7 +484,7 @@ bool LeafCards(float3 wp, float3 N, float3 rd, uint layer, float dist, float tim
             float ca = cos(a), sa = sin(a);
             float u = dot(d, T) * ca - dot(d, B) * sa;
             float v = dot(d, T) * sa + dot(d, B) * ca;
-            float sz = (0.32 + 0.14 * h.z) * (nCards == 14 ? 1.0 : (nCards == 10 ? 1.12 : 1.3));
+            float sz = (0.32 + 0.14 * h.z) * (nCards == 12 ? 1.05 : 1.18);
             if (abs(u) > sz || abs(v) > sz) continue;
             float3 wpHit = cell + hp;                       // overhang is allowed up to 0.2 outside the face's own block
             float3 q = wpHit - cell0;
@@ -545,9 +545,9 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
     bool leafCard = (i.flags & FLAG_LEAFCARD) != 0u;
     bool card = bladeCard || leafCard;
     if (bladeCard) mat = MAT_GRASS;
-    bool clump = (mat == MAT_LEAVES) && i.dist < 40.0 && LEAF_CLUMPS && !card;   // beyond this the canopy is a filtered, solid surface: per-texel / per-card alpha tests there only sparkle while the camera moves
-    // Far canopy: individual cubes must not show. Per-block tint, vertex AO and shadows fade into smooth canopy-level values with distance.
-    float farLeaf = (mat == MAT_LEAVES && !card) ? smoothstep(16.0, 56.0, i.dist) : 0.0;
+    bool clump = (mat == MAT_LEAVES) && i.dist < 28.0 && LEAF_CLUMPS && !card;   // beyond this the canopy is a smooth, solid filtered surface
+    // Far canopy: soften harsh per-block contrast without flattening all shading.
+    float farLeaf = (mat == MAT_LEAVES && !card) ? smoothstep(20.0, 64.0, i.dist) : 0.0;
     float4 c;
     if (bladeCard) {
         float3 brgb;
@@ -563,14 +563,14 @@ float4 TerrainShade(VSOut i, inout RCGuides guides) {
         return gd;
     }
 #endif
-    if (!clump && mat == MAT_LEAVES && !card && lod == 0 && i.dist > 18.0) {
-        // Distant leaves: blend toward the mip-filtered texture (colour and coverage), so the alpha test stops flipping texels on and off as
-        // the camera moves. At the far end the filtered coverage is solid and the canopy reads as one mass.
+    if (!clump && mat == MAT_LEAVES && !card && i.dist > 18.0) {
+        // Distant leaves: blend toward the mip-filtered texture and solidify coverage so alpha-test never creates speckled holes or aliasing.
         Texture2DArray<float4> lt = ResourceDescriptorHeap[g_root.blockTextures];
-        float lw = smoothstep(18.0, 44.0, i.dist);
-        float4 lf = lt.SampleLevel(g_linearClamp, i.uvw, lerp(0.0, 3.0, lw));
-        c.rgb = lerp(c.rgb, (lf.rgb / max(lf.a, 0.25)) * i.tint, lw);   // un-premultiply: transparent texels carry no colour
-        c.a = lerp(c.a, saturate(lf.a * 1.7), lw);
+        float lw = smoothstep(18.0, 34.0, i.dist);
+        float4 lf = lt.SampleLevel(g_linearClamp, i.uvw, lerp(0.5, 3.0, lw));
+        float3 solidLeaf = (lf.rgb / max(lf.a, 0.25)) * i.tint;
+        c.rgb = lerp(c.rgb, solidLeaf, lw);
+        c.a = lerp(c.a, max(saturate(lf.a * 2.4), lw), lw);
     }
     if (!clump && c.a < 0.5) discard;
     float3 albedo = max(c.rgb, 0.0);

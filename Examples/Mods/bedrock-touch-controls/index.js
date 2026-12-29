@@ -66,8 +66,9 @@ if (game.settings && typeof game.settings.registerTab === "function") {
 const pointers = new Map(); // id -> { role, lastX, lastY, startX, startY, originX, originY }
 let sneakToggled = false;
 let sprintToggled = false;
-let zoomActive = false;
+let zoomFov = 0; // 0 = not zoomed (latched at the exact FOV when fingers lift)
 let pinchStartDist = null;
+let pinchStartFov = 70;
 let joyKnob = null; // { ox, oy, x, y, r } when dragging joystick
 
 const heldMove = { w: false, a: false, s: false, d: false };
@@ -106,7 +107,11 @@ function releaseAll() {
   if (heldActions.jump) { heldActions.jump = false; game.touch.setKey("jump", false); }
   if (heldActions.attack) { heldActions.attack = false; game.touch.setButton(0, false); }
   if (heldActions.use) { heldActions.use = false; game.touch.setButton(1, false); }
-  if (zoomActive) { zoomActive = false; game.touch.setKey("zoom", false); }
+  if (zoomFov > 0) {
+    zoomFov = 0;
+    if (typeof game.touch.setZoom === "function") game.touch.setZoom(0);
+    else game.touch.setKey("zoom", false);
+  }
   pinchStartDist = null;
   pointers.clear();
 }
@@ -262,26 +267,38 @@ function lookPointers() {
   return list;
 }
 
+function getBaseFov() {
+  if (typeof game.touch.getFov === "function") {
+    const f = game.touch.getFov();
+    if (f >= 30 && f <= 130) return f;
+  }
+  return 70;
+}
+
 function updatePinchZoom() {
   const lp = lookPointers();
   if (lp.length < 2) {
     pinchStartDist = null;
     return false;
   }
+  const baseFov = getBaseFov();
   const dist = Math.hypot(lp[1].lastX - lp[0].lastX, lp[1].lastY - lp[0].lastY);
   if (pinchStartDist === null) {
     pinchStartDist = Math.max(10, dist);
+    pinchStartFov = zoomFov > 0 ? zoomFov : baseFov;
     return true;
   }
-  const ratio = dist / pinchStartDist;
-  if (ratio > 1.18 && !zoomActive) {
-    zoomActive = true;
-    game.touch.setKey("zoom", true);
-    pinchStartDist = dist;
-  } else if (ratio < 0.85 && zoomActive) {
-    zoomActive = false;
-    game.touch.setKey("zoom", false);
-    pinchStartDist = dist;
+  // Spread fingers apart -> smaller FOV (zoom in). Pinch together -> larger FOV (zoom out).
+  const ratio = dist / Math.max(10, pinchStartDist);
+  const nextFov = Math.max(8, Math.min(baseFov, pinchStartFov / Math.max(0.2, ratio)));
+  if (nextFov >= baseFov - 1.5) {
+    zoomFov = 0;
+    if (typeof game.touch.setZoom === "function") game.touch.setZoom(0);
+    else game.touch.setKey("zoom", false);
+  } else {
+    zoomFov = nextFov;
+    if (typeof game.touch.setZoom === "function") game.touch.setZoom(zoomFov);
+    else game.touch.setKey("zoom", true);
   }
   return true;
 }
@@ -359,8 +376,14 @@ onTouch((ev) => {
           updateJoystick(info.originX, info.originY, tx, ty, zones.dpad.w * 0.42);
         }
         break;
-      case "look":
+      case "look": {
+        const lp = lookPointers();
+        if (lp.length >= 2) {
+          pinchStartDist = Math.max(10, Math.hypot(lp[1].lastX - lp[0].lastX, lp[1].lastY - lp[0].lastY));
+          pinchStartFov = zoomFov > 0 ? zoomFov : getBaseFov();
+        }
         break;
+      }
     }
     drawOverlay();
     ev.cancel();
@@ -395,7 +418,10 @@ onTouch((ev) => {
 
   if (ev.phase === "ended" || ev.phase === "cancelled") {
     pointers.delete(ev.id);
-    if (lookPointers().length < 2) pinchStartDist = null;
+    if (lookPointers().length < 2) {
+      // Keep zoomFov latched at the user's chosen zoom level when fingers lift.
+      pinchStartDist = null;
+    }
     if (info.role === "move") {
       clearMove();
     } else if (info.role === "jump") {
