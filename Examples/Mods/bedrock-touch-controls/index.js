@@ -260,11 +260,16 @@ function drawOverlay() {
         ui.canvas.line(cx - s * 0.65, cy + s * 0.65, cx + s * 0.65, cy - s * 0.65, fg, sw);
         ui.canvas.line(cx - s * 0.55, cy + s * 0.15, cx - s * 0.15, cy + s * 0.55, fg, sw);
         break;
-      case "use": // isometric cube / place block
-        ui.canvas.strokeRect(cx - s * 0.55, cy - s * 0.45, s * 1.1, s * 1.0, fg, sw);
-        ui.canvas.line(cx - s * 0.55, cy - s * 0.45, cx, cy - s * 0.72, fg, sw);
-        ui.canvas.line(cx + s * 0.55, cy - s * 0.45, cx, cy - s * 0.72, fg, sw);
-        ui.canvas.line(cx, cy - s * 0.15, cx, cy + s * 0.55, fg, sw);
+      case "use": // clean isometric 3D block outline
+        ui.canvas.line(cx, cy - s * 0.78, cx + s * 0.70, cy - s * 0.36, fg, sw);
+        ui.canvas.line(cx + s * 0.70, cy - s * 0.36, cx + s * 0.70, cy + s * 0.42, fg, sw);
+        ui.canvas.line(cx + s * 0.70, cy + s * 0.42, cx, cy + s * 0.80, fg, sw);
+        ui.canvas.line(cx, cy + s * 0.80, cx - s * 0.70, cy + s * 0.42, fg, sw);
+        ui.canvas.line(cx - s * 0.70, cy + s * 0.42, cx - s * 0.70, cy - s * 0.36, fg, sw);
+        ui.canvas.line(cx - s * 0.70, cy - s * 0.36, cx, cy - s * 0.78, fg, sw);
+        ui.canvas.line(cx - s * 0.70, cy - s * 0.36, cx, cy + s * 0.04, fg, sw);
+        ui.canvas.line(cx + s * 0.70, cy - s * 0.36, cx, cy + s * 0.04, fg, sw);
+        ui.canvas.line(cx, cy + s * 0.04, cx, cy + s * 0.80, fg, sw);
         break;
       case "pause": // two vertical bars
         ui.canvas.rect(cx - s * 0.55, cy - s * 0.6, s * 0.35, s * 1.2, fg);
@@ -275,9 +280,12 @@ function drawOverlay() {
         ui.canvas.strokeRect(cx - s * 0.75, cy - s * 0.55, s * 1.5, s * 0.95, fg, sw);
         ui.canvas.line(cx - s * 0.3, cy + s * 0.4, cx - s * 0.5, cy + s * 0.75, fg, sw);
         break;
-      case "cam": // eye / camera lens
-        ui.canvas.strokeCircle(cx, cy, s * 0.65, fg, sw);
-        ui.canvas.circle(cx, cy, s * 0.26, fg);
+      case "cam": // classic camera body + viewfinder bump + lens
+        ui.canvas.strokeRect(cx - s * 0.78, cy - s * 0.38, s * 1.56, s * 0.98, fg, sw);
+        ui.canvas.line(cx - s * 0.30, cy - s * 0.38, cx - s * 0.16, cy - s * 0.64, fg, sw);
+        ui.canvas.line(cx - s * 0.16, cy - s * 0.64, cx + s * 0.22, cy - s * 0.64, fg, sw);
+        ui.canvas.line(cx + s * 0.22, cy - s * 0.64, cx + s * 0.34, cy - s * 0.38, fg, sw);
+        ui.canvas.strokeCircle(cx, cy + s * 0.11, s * 0.30, fg, sw);
         break;
       case "inv": // 3 horizontal dots
         ui.canvas.circle(cx - s * 0.65, cy, s * 0.22, fg);
