@@ -1,4 +1,4 @@
-// LuminaRT sky: single-scattering atmosphere, sun/moon, stars; procedural End void with a ringed gas giant.
+// LuminaRT sky: single-scattering atmosphere, sun/moon, stars; the End: a ringed giant seen from its ring plane, and a black hole (lib/endsky.hlsli).
 #include "pack_config.hlsli"
 #include "rootsig.hlsli"
 #include "frame.hlsli"
@@ -66,7 +66,10 @@ float4 SkyPS(VSOut i) : SV_Target0 {
     float3 sky;
     if (dim == 2u) {
         sky = LEndSky(dir, true, frame.fog.z);
-        return float4(sky / L_SCENE_K, L_SCENE_A);
+        // the scene target is 8-bit sRGB: dither by half a step so the planet's soft terminator does not band (pure black stays black)
+        float3 enc = LLinearToSrgb(sky / L_SCENE_K) + (LIGN(i.pos.xy, 0.0) - 0.5) / 255.0;
+        enc = select(enc <= 0.04045, enc / 12.92, pow(max((enc + 0.055) / 1.055, 0.0), 2.4));
+        return float4(enc, L_SCENE_A);
     }
     if (dim == 1u) {
         return float4(LNetherSky(dir, frame) / L_SCENE_K, L_SCENE_A);

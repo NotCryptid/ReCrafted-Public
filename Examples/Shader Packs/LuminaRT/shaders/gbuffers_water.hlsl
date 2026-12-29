@@ -24,6 +24,7 @@ struct VSOut {
     float3 normal   : TEXCOORD6;
     float3 worldPos : TEXCOORD7;
     nointerpolation uint flags : TEXCOORD8;
+    float  fade     : TEXCOORD9; // unused here, but the engine's water motion pass in shipped builds reads it
 };
 
 static const float kFaceShade[6] = { 0.50, 1.00, 0.80, 0.80, 0.60, 0.60 };
@@ -124,6 +125,7 @@ VSOut TerrainVS(uint vid : SV_VertexID) {
     o.normal = nrm;
     o.worldPos = wpos;
     o.flags = overlay | ((r.level & 15) << 1);
+    o.fade = 1.0;
     return o;
 }
 

@@ -55,15 +55,17 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
         float pxScale = g_comp.outH / 720.0;
         float n = InterleavedGradientNoise(uv * float2(g_comp.outW, g_comp.outH), 0.0);
         float3 near = 0.0, far = 0.0;
-        [unroll]
-        for (int k = 0; k < 12; k++) {
+        // the End's small bright sources on pure black show the sample pattern as dots, so it takes more taps
+        int taps = (dim == 2u) ? 40 : 12;
+        [loop]
+        for (int k = 0; k < taps; k++) {
             float a = (float(k) + n) * 2.39996323;
-            float rr = sqrt((float(k) + 0.5) / 12.0);
+            float rr = sqrt((float(k) + 0.5) / float(taps));
             float2 d = float2(cos(a), sin(a)) * rr;
             near += BloomTap(uv, d * tx * 26.0 * pxScale);
             far  += BloomTap(uv, d * tx * 110.0 * pxScale);
         }
-        near /= 12.0; far /= 12.0;
+        near /= float(taps); far /= float(taps);
         float3 bloomTint = (dim == 2u) ? float3(1.0, 0.96, 0.9) : float3(1.0, 0.94, 0.88);
         hdr += (near * 0.55 + far * 0.75) * float(BLOOM_STRENGTH) * 0.8 * bloomTint * ((dim == 1u && NETHER_ATMOSPHERE) ? 1.9 : 1.0);
     }
