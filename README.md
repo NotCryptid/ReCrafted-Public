@@ -5,6 +5,47 @@ The public issue tracker, examples and templates of **Re:Crafted**, a native vox
 - **Report a bug or ask for a feature:** [Issues](https://github.com/NotCryptid/ReCrafted-Public/issues)
 - **Read the docs:** [Wiki](https://github.com/NotCryptid/ReCrafted-Public/wiki)
 
+## FAQ
+
+**Q: What is Re:Crafted?**  
+**A:** Re:Crafted is a Swift-based rewrite of Minecraft Java Edition.
+
+**Q: Do I need to own Minecraft Java Edition to play Re:Crafted?**  
+**A:** Yes.
+
+**Q: What version of Minecraft is Re:Crafted based on?**  
+**A:** 26.4.1  
+
+**Q: Does Re:Crafted support Java Edition servers and resource packs?**  
+**A:** Yes, Re:Crafted features full support for Java Edition servers and resource packs.
+
+**Q: Does Re:Crafted support Java Edition shader packs?**  
+**A:** Java Edition shader packs are partially supported.
+
+**Q: Does Re:Crafted support Java Edition mods?**  
+**A:** Java Edition mods are not supported.
+
+**Q: What platforms does Re:Crafted support?**  
+**A:** Re:Crafted currently supports Windows 11 (25H2 or newer), macOS (27 or newer), and iOS (27 or newer).
+
+**Q: Will Linux and Android be supported in the future?**  
+**A:** *no.*
+
+**Q: Does Re:Crafted server support Java Edition clients?**  
+**A:** Re:Crafted server supports Java Edition with the Java Edition Compatibility Mode.
+
+**Q: What Graphics APIs does Re:Crafted use?**  
+**A:** Direct3D 12 and Metal 4.
+
+**Q: Does Re:Crafted support Super Resolution and Frame Generation?**  
+**A:** Yes, Re:Crafted fully supports MetalFX 4 and DLSS 5, as well as DLSS 5 Frame Generation and MetalFX 4 Frame Interpolation.
+
+**Q: Is FSR and XeSS support planned?**  
+**A:** FSR and XeSS will be added in a future release.
+
+**Q: Do I need an NVIDIA GPU to play Re:Crafted?**  
+**A:** No, AMD and Intel GPUs work just fine as long as they support DirectX 12 Ultimate.
+
 ## In this repository
 
 | Folder | What is in it |
