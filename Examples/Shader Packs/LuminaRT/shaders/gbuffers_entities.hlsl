@@ -1,7 +1,8 @@
 // LuminaRT entity shader: like the engine's entity.hlsl, except that effects blended onto the pack's HDR-packed scene (weather, world
 // border) are written at the scene encoding's scale, and opaque entities are shaded by the ray-traced scene: the sun's shadow from
 // terrain, trees, buildings and other entities, and a little contact occlusion where a mob stands on the ground or between blocks.
-// Opaque entities stay raw otherwise (alpha 1 marks them as not drawn by the pack's lit path).
+// In the world they are written in the scene encoding (radiance / K, alpha L_SCENE_A) like everything the pack draws: an alpha of 1 under
+// blended water would leave the water over them at alpha 1, never scaled back up, and they would show through as dark silhouettes.
 // Entity models (players, later mobs): vertex-pulled quads from a structured buffer, textured through
 // the bindless heap, alpha-tested, depth-tested. Positions arrive already in the space the caller's
 // matrix expects (camera-relative world for the world pass, GUI pixels for the inventory doll) and
@@ -144,22 +145,38 @@ float EntityRTLight(EntityOut i) {
     N *= rsqrt(nl);
     if (dot(N, -i.relPos) < 0.0) N = -N;
     LLight key = LKeyLight(frame);
+#if RC_DLSS_RR
     float frameIdx = frame.prevCamDelta.w;
     float noise = frac(LIGN(i.position.xy, 0.0) + frameIdx * 0.61803398875);
     float noise2 = frac(LIGN(i.position.xy + 31.0, 0.0) + frameIdx * 0.75487766625);
+#endif
     float3 P = i.relPos + N * 0.07;
     float shade = 1.0;
     float sunAmt = saturate(LLuma(key.color) / 2.4);
     float ndl = dot(N, key.dir);
     if (sunAmt > 0.01 && ndl > 0.0) {
+#if RC_DLSS_RR
         float3 dir = LConeDir(key.dir, key.radius * 1.4, frac(float2(noise + 0.37, noise2 * 1.618)));
+#else
+        float3 dir = key.dir;   // no denoiser: a random ray per pixel would speckle and flicker
+#endif
         float vis = LLuma(LShadowTransmit(frame, P, dir, 64.0, g_entity.blockTextures));
         shade *= 1.0 - (1.0 - vis) * 0.5 * sunAmt * smoothstep(0.0, 0.35, ndl);
     }
+#if RC_DLSS_RR
     float3 aoDir = LCosineDir(N, frac(float2(noise2 + 0.21, noise + 0.77)));
+#else
+    float3 aoDir = N;
+#endif
     float occ = LOcclusionRay(frame, P, aoDir, 1.5, g_entity.blockTextures);
     shade *= 1.0 - 0.5 * occ;
     return lerp(1.0, shade, fade);
+}
+
+// World draws go into the pack's scene target (linear, bit 0); menu and inventory models (no frame constants) stay as they are.
+float4 EntityOpaqueOut(float3 c) {
+    if (g_entity.frameConstants != 0u && (g_entity.srgbOut & 1) != 0) return float4(c / L_SCENE_K, L_SCENE_A_ENTITY);
+    return float4(c, 1.0);
 }
 
 [RootSignature(RC_ROOTSIG)]
@@ -176,7 +193,7 @@ float4 EntityPS(EntityOut i) : SV_Target0 {
     }
     if ((g_entity.srgbOut & 96) != 0) {
         float3 g = EndPortalColor(i.clip, i.tex, g_entity.skyTex, g_entity.gameTime, (g_entity.srgbOut & 64) != 0 ? 16 : 15);
-        return float4((g_entity.srgbOut & 1) != 0 ? EntitySrgbToLinear(g) : g, 1.0);
+        return EntityOpaqueOut((g_entity.srgbOut & 1) != 0 ? EntitySrgbToLinear(g) : g);
     }
     float4 c = i.color;
     if (i.flags & 65536) {
@@ -195,13 +212,16 @@ float4 EntityPS(EntityOut i) : SV_Target0 {
     if ((g_entity.srgbOut & 8) != 0) {
         // Glint draw (additive blend): only where the base texel passes the cutout.
         if (c.a < 0.1) discard;
-        if ((i.flags & 1024) != 0) return float4(c.rgb * i.color.a, 1.0);   // energy swirl (the wither's power layer)
+        bool scene = g_entity.frameConstants != 0u && (g_entity.srgbOut & 1) != 0;
+        float k = scene ? 1.0 / L_SCENE_K : 1.0;
+        float aOut = scene ? 0.0 : 1.0;
+        if ((i.flags & 1024) != 0) return float4(c.rgb * i.color.a * k, aOut);   // energy swirl (the wither's power layer)
         uint kind = (i.flags >> 8) & 3;
         float3 add = kind == 2 ? GlintAdd(g_entity.glint, g_entity.glint.armorTex, i.uv, 0.16)
                    : kind == 3 ? GlintAdd(g_entity.glint, g_entity.glint.itemTex, i.uv, 0.5)
                                : GlintAdd(g_entity.glint, g_entity.glint.itemTex, i.uv, g_entity.glint.itemScale);
         // Vanilla adds in gamma space; on an sRGB target the unconverted value is the closest linear add for mid-tones.
-        return float4(add, 1.0);
+        return float4(add * k, aOut);
     }
     if ((g_entity.srgbOut & 2) != 0) {
         // world_border.fsh discards only clear texels; the blend is ONE, ONE, so premultiply here.
@@ -215,7 +235,8 @@ float4 EntityPS(EntityOut i) : SV_Target0 {
         if (c.a < 0.1) discard;
         float3 g = EntityLinearToSrgb(saturate(c.rgb));
         float3 outc = (g_entity.srgbOut & 1) != 0 ? 0.5 * pow(2.0 * g, 2.2) : g;
-        return float4(outc, 1.0);
+        // crumbling replaces the alpha: keep the scene encoding's
+        return float4(outc, g_entity.frameConstants != 0u ? L_SCENE_A : 1.0);
     }
     if ((g_entity.srgbOut & 4) != 0) {
         // Weather: ordinary alpha blending.
@@ -232,5 +253,5 @@ float4 EntityPS(EntityOut i) : SV_Target0 {
     }
     if (c.a < 0.1) discard;
     if (g_entity.frameConstants != 0u) c.rgb *= EntityRTLight(i);
-    return float4(c.rgb, 1.0);
+    return EntityOpaqueOut(c.rgb);
 }

@@ -9,7 +9,7 @@ static const float L_END_RING_TILT = 0.30;  // roll of the ring edge against the
 static const float L_END_RING_LIFT = 0.013; // how far above the ring plane the viewer floats
 static const float L_END_BH_DIST = 30.0;    // black hole distance in Schwarzschild radii (shadow about 5 degrees)
 
-float3 LEndStars(float3 d) {
+float3 LEndStars(float3 d, float pixAng) {
     // Cube-cell star field: one star per cell, hashed position/brightness/temperature.
     float3 p = d * 210.0;
     float3 cell = floor(p);
@@ -19,12 +19,14 @@ float3 LEndStars(float3 d) {
     float3 centre = 0.25 + 0.5 * LHash33(cell + 17.0);
     float r = length(f - centre);
     float size = lerp(0.09, 0.24, h.y * h.y);
-    float s = saturate(1.0 - r / size);
+    // a star thinner than a pixel flashes on and off as the camera moves: widen it to a pixel and dim it by the area it gained
+    float wide = clamp(pixAng * 210.0, size, 0.25);
+    float s = saturate(1.0 - r / wide);
     s = s * s * (3.0 - 2.0 * s);
     float temp = LHash11(h.z * 91.7);
     float3 tint = lerp(float3(1.0, 0.76, 0.56), float3(0.72, 0.83, 1.0), temp);
     float bright = lerp(0.12, 1.5, h.y * h.y * h.y * h.y);
-    return tint * s * present * bright;
+    return tint * s * present * bright * (size * size) / (wide * wide);
 }
 
 float LNoise1(float x) {
@@ -85,7 +87,7 @@ float3 LEndBlackHole(float3 d, float3 B, float3 diskN, float time, out float tra
     trans = 1.0;
     bent = d;
     float cosA = dot(d, B);
-    if (cosA < 0.80) return float3(0.0, 0.0, 0.0);
+    if (cosA < 0.86) return float3(0.0, 0.0, 0.0);
 
     float3 p = -B * L_END_BH_DIST;
     float tc = -dot(p, d);
@@ -128,6 +130,10 @@ float3 LEndBlackHole(float3 d, float3 B, float3 diskN, float time, out float tra
                 float t = saturate((rad - 2.9) / 9.5 - (g - 1.0) * 0.22);
                 float edge = smoothstep(2.7, 3.2, rad) * (1.0 - smoothstep(8.5, 13.0, rad));
                 float a = saturate(edge * (0.25 + 0.75 * streak));
+                // light that has wound round the hole (critical impact parameter 2.6) forms rings far thinner than a pixel, which
+                // show as sparkling dots: fade them out
+                float turned = 1.0 - smoothstep(0.1, 0.6, dot(normalize(v), d));
+                a *= lerp(1.0, smoothstep(0.03, 0.30, abs(impact - 2.598)), turned);
                 col += trans * LEndDiskColor(t) * a * boost * (0.40 + 1.30 * streak) * (0.55 + 5.0 / rad);
                 trans *= 1.0 - a * 0.92;
             }
@@ -143,7 +149,7 @@ float3 LEndBlackHole(float3 d, float3 B, float3 diskN, float time, out float tra
 }
 
 /// The End: black void with lensed stars, the black hole that lights it, and the ringed giant seen from inside its ring plane.
-float3 LEndSky(float3 d, bool withStars, float time) {
+float3 LEndSky(float3 d, bool withStars, float time, float pixAng) {
     float3 L = L_END_LIGHT_DIR;
 
     // The planet swings slowly about its resting place (west-north-west, in view from the arrival platform).
@@ -164,10 +170,10 @@ float3 LEndSky(float3 d, bool withStars, float time) {
     float3 disk = LEndBlackHole(d, L, diskN, time, trans, bent);
 
     float3 col = float3(0.0007, 0.0008, 0.0014);
-    if (withStars) col += LEndStars(bent) * 1.3;
+    if (withStars) col += LEndStars(bent, pixAng) * 1.3;
     col = col * trans + disk;
     float away = acos(clamp(dot(d, L), -1.0, 1.0));
-    col += float3(1.0, 0.74, 0.50) * (0.0022 / (away * away + 0.02)) * 0.35 * saturate(trans + 0.15);
+    col += float3(1.0, 0.74, 0.50) * (0.0022 / (away * away + 0.02)) * 0.45 * saturate(trans + 0.15);
 
     // ---- planet ----
     float b = dot(eye, d);
@@ -225,7 +231,7 @@ float3 LEndSky(float3 d, bool withStars, float time) {
                 float3 rhat = q / r;
                 float3 flatDir = normalize(d - N * mu + 1e-6);
                 float3 across = cross(N, flatDir);
-                float fp = t * 0.0012 * (abs(dot(flatDir, rhat)) / max(-mu, 1e-3) + abs(dot(across, rhat)));
+                float fp = t * pixAng * (abs(dot(flatDir, rhat)) / max(-mu, 1e-3) + abs(dot(across, rhat)));
                 float4 ring = LEndRing(r, fp);
 
                 // planet shadow sweeping across the rings

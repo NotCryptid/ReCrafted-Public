@@ -34,7 +34,7 @@ float4 CompositePS(CompositeVSOut i) : SV_Target0 {
 #if GOD_RAYS
     if (sunDir.y > -0.12 && rain > 0.05) {
         float3 sunProj = ProjectRelPosToUV(sunDir * 100.0, frame);
-        if (sunProj.z > 0.0) {
+        if (sunProj.z > 0.0 && dot(viewDir, sunDir) > 0.0) {
             float2 sunUV = sunProj.xy;
             float2 aspect = float2(g_comp.outW / g_comp.outH, 1.0);
             float2 toSun = sunUV - i.uv;

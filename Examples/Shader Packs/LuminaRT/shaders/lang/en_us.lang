@@ -14,7 +14,6 @@ option.HW_RAY_TRACING=Hardware DXR Ray Tracing
 option.RT_SHADOWS=RT Contact Shadows
 option.RT_GI=Ray-Traced Global Illumination
 option.RT_REFLECTIONS=Ray-Traced Reflections
-option.TEMPORAL_DENOISE=Temporal RT Denoiser
 option.RT_SAMPLES=RT GI Samples
 option.RT_RAY_STEPS=RT Ray March Steps
 option.RT_GI_INTENSITY=RT GI Bounce Intensity

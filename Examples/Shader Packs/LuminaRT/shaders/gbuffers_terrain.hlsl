@@ -516,7 +516,11 @@ float4 GlassDripPixel(VSOut i, ConstantBuffer<FrameConstants> frame) {
     float trailM = max(dr.w * wk - beadM, 0.0);
     float keep = max(beadM * 0.97, trailM * 0.6);
     if (keep < 0.02) return float4(0, 0, 0, -1);
+#if RC_DLSS_RR
     float noise = frac(LIGN(i.position.xy, 0.0) + frame.prevCamDelta.w * 0.61803398875);
+#else
+    float noise = LIGN(i.position.xy, 0.0);
+#endif
     if (noise > keep) return float4(0, 0, 0, -1);
     float3 V = -normalize(i.relPos);
     LLight key = LKeyLight(frame);

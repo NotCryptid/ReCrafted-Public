@@ -29,7 +29,7 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
     if (depth > 0.0001 && raw.a < 0.99 && raw.a > 0.52 && ReconstructWorldDir(uv, frame).y > 0.04) cover = saturate((raw.a - 0.5) / 0.45);
 
 #if RT_GI
-    if (useHW && depth > 0.0001 && raw.a < 0.99) {
+    if (useHW && depth > 0.0001 && raw.a < 0.99 && raw.a > 0.4) {
         float3 relPos = ReconstructRelPos(uv, depth, frame);
         float dist = length(relPos);
         if (dist < 70.0) {

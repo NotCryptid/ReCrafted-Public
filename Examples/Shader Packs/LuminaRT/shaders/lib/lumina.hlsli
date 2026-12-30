@@ -37,6 +37,7 @@
 static const float L_PI = 3.14159265;
 static const float L_SCENE_K = 4.0;
 static const float L_SCENE_A = 0.5;
+static const float L_SCENE_A_ENTITY = 0.25;   // same encoding, but left out of the one-sample bounce light (it speckles their flat faces)
 
 float3 LSrgbToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
 float3 LLinearToSrgb(float3 c) {
@@ -254,7 +255,7 @@ float3 LNetherSky(float3 d, ConstantBuffer<FrameConstants> frame) {
 /// Sky radiance in direction `d` (without sun/moon discs): used by the sky pass, reflections and fog.
 float3 LSky(float3 d, ConstantBuffer<FrameConstants> frame, int nv, int nl) {
     uint dim = LDimension(frame);
-    if (dim == 2u) return LEndSky(d, false, frame.fog.z);
+    if (dim == 2u) return LEndSky(d, false, frame.fog.z, 0.0012);
     if (dim == 1u) return LNetherSky(d, frame);
     float3 sun = normalize(frame.sun.xyz);
     float3 moon = normalize(frame.moon.xyz);
@@ -304,8 +305,9 @@ float3 LAmbient(float3 n, ConstantBuffer<FrameConstants> frame, LLight key) {
 #endif
     }
     float3 up = LSky(float3(0.0, 1.0, 0.0), frame, 4, 2);
-    float3 side = LSky(normalize(float3(n.x, 0.35, n.z) + float3(1e-4, 0.0, 0.0)), frame, 4, 2);
     float horiz = 1.0 - abs(n.y);
+    float3 side = 0.0;   // flat faces take nothing from it: skip the atmosphere march
+    if (horiz > 0.02) side = LSky(normalize(float3(n.x, 0.35, n.z) + float3(1e-4, 0.0, 0.0)), frame, 4, 2);
     float3 amb = up * (0.5 + 0.5 * n.y) * 0.55 + side * horiz * 0.75;
     // ground bounce: warm light reflected up from lit terrain
     float twil = exp(-pow((normalize(frame.sun.xyz).y + 0.03) * 8.0, 2.0)) * LRainLevelInv(frame);

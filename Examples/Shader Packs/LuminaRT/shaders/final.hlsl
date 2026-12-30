@@ -55,15 +55,17 @@ float4 FinalPS(CompositeVSOut i) : SV_Target0 {
         float pxScale = g_comp.outH / 720.0;
         float n = InterleavedGradientNoise(uv * float2(g_comp.outW, g_comp.outH), 0.0);
         float3 near = 0.0, far = 0.0;
-        // the End's small bright sources on pure black show the sample pattern as dots, so it takes more taps
-        int taps = (dim == 2u) ? 40 : 12;
+        // In the End the wide ring is left out: spread that thin around the black hole, its samples show as sparkling dots on the black
+        // sky (which draws its own glow there). The near ring takes more taps to stay smooth.
+        bool wide = dim != 2u;
+        int taps = wide ? 12 : 32;
         [loop]
         for (int k = 0; k < taps; k++) {
             float a = (float(k) + n) * 2.39996323;
             float rr = sqrt((float(k) + 0.5) / float(taps));
             float2 d = float2(cos(a), sin(a)) * rr;
             near += BloomTap(uv, d * tx * 26.0 * pxScale);
-            far  += BloomTap(uv, d * tx * 110.0 * pxScale);
+            if (wide) far += BloomTap(uv, d * tx * 110.0 * pxScale);
         }
         near /= float(taps); far /= float(taps);
         float3 bloomTint = (dim == 2u) ? float3(1.0, 0.96, 0.9) : float3(1.0, 0.94, 0.88);

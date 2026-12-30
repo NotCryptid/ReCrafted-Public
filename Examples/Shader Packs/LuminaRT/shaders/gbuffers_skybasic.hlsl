@@ -65,7 +65,7 @@ float4 SkyPS(VSOut i) : SV_Target0 {
 
     float3 sky;
     if (dim == 2u) {
-        sky = LEndSky(dir, true, frame.fog.z);
+        sky = LEndSky(dir, true, frame.fog.z, length(fwidth(LViewDir(frame, i.ndc))) * 0.7);
         // the scene target is 8-bit sRGB: dither by half a step so the planet's soft terminator does not band (pure black stays black)
         float3 enc = LLinearToSrgb(sky / L_SCENE_K) + (LIGN(i.pos.xy, 0.0) - 0.5) / 255.0;
         enc = select(enc <= 0.04045, enc / 12.92, pow(max((enc + 0.055) / 1.055, 0.0), 2.4));

@@ -8,6 +8,7 @@
     "rayTracing": true,
     "rtTranslucentQuads": true,
     "rtEntities": true,
+    "translucentKeepsAlpha": true,
     "upscalerSharpnessScale": 0.3,
     "denoiser": "dlss_rr",
     "denoiserAfterStage": "raytrace",
