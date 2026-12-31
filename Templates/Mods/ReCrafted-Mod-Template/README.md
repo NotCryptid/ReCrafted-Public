@@ -25,6 +25,7 @@ With [Node.js](https://nodejs.org) installed, from the top of this repository:
 node SDK/bin/recrafted-mod.mjs pack path/to/your_mod
 ```
 
-This checks `mod.json` and writes a `.rcmod` file you can share.
+This checks the mod and writes a `.rcmod` file you can share. `install path/to/your_mod` puts it in the game, and
+`help` lists the rest (`test` needs a game version that supports it).
 
 A script can only do what `permissions` lists. See the [wiki](https://github.com/NotCryptid/ReCrafted-Public/wiki) for the full API.

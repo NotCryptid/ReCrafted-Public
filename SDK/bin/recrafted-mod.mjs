@@ -1,11 +1,8 @@
 #!/usr/bin/env node
-// Zero-dependency Re:Crafted Mod SDK CLI (macOS, Windows, Linux).
-// Usage:
-//   recrafted-mod init <mod-id> [dir]       Scaffold a new QuickJS-ng mod project (my-mod -> com.example.my_mod)
-//   recrafted-mod pack [dir] [-o out.rcmod] Package a mod directory into a .rcmod archive
-//   recrafted-mod install [dir-or-rcmod]    Install a mod into Re:Crafted's mods folder
-//   recrafted-mod mods-dir                  Print Re:Crafted's mods directory for this OS
+// Zero-dependency Re:Crafted Mod SDK CLI (macOS, Windows, Linux): create, check, test, package and install mods.
+// Run `recrafted-mod help` for the commands.
 
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -205,6 +202,7 @@ function validateGames(m, dir, errs) {
     if (e.id !== undefined && !validID(e.id)) errs.push(`${at}.id must be lowercase letters, digits, '_' or '-'`);
     validateIcon(e.icon, `${at}.icon`, 2, dir, errs);
     if (isType) {
+      if (e.nether !== undefined && e.nether !== null && !["void", "normal"].includes(e.nether)) errs.push(`${at}.nether must be "void" or "normal"`);
       const generates = e.generator !== undefined && e.generator !== null;
       if (generates) {
         validateTerrain(e, at, errs);
@@ -370,7 +368,7 @@ function listPackFiles(dir, outPath, rel = "") {
     const r = rel ? `${rel}/${ent.name}` : ent.name;
     if (ent.isDirectory()) {
       if (!PACK_SKIP_DIRS.has(ent.name)) out.push(...listPackFiles(dir, outPath, r));
-    } else if (ent.isFile() && !PACK_SKIP_FILES.has(ent.name) && path.resolve(dir, r) !== outPath) {
+    } else if (ent.isFile() && !PACK_SKIP_FILES.has(ent.name) && !/\.rcmod$/i.test(ent.name) && path.resolve(dir, r) !== outPath) {
       out.push(r);
     }
   }
@@ -438,134 +436,335 @@ const SCRIPT_OPTIONS = {
   types: [],
 };
 
-function cmdInit(rawName, targetDir) {
-  if (!rawName || !/^[a-z0-9._-]+$/i.test(rawName)) {
-    console.error("Usage: recrafted-mod init <mod-id> [dir]");
-    process.exit(1);
-  }
+const fail = (message) => { throw new CliError(message); };
+class CliError extends Error {}
+
+const entryScript = (modID) => `game.on("playerJoin", ({ player }) => {
+  game.chat.send("[${modID}] Welcome, " + player.name + "!");
+});
+`;
+
+function cmdNew(rawName, targetDir, { split, empty, ts }) {
+  if (!rawName || !/^[a-z0-9._-]+$/i.test(rawName)) fail("Usage: recrafted-mod new <mod-id> [dir] [--split | --empty | --ts]");
+  if ([split, empty, ts].filter(Boolean).length > 1) fail("Use only one of --split, --empty and --ts.");
   // Manifest ids are reverse-DNS, lowercase, no hyphens ("my-mod" -> "com.example.my_mod").
   const modID = deriveModID(rawName);
-  if (!modID) {
-    console.error(`Cannot derive a valid mod id from '${rawName}'. Use e.g. com.example.my_mod.`);
-    process.exit(1);
-  }
+  if (!modID) fail(`Cannot derive a valid mod id from '${rawName}'. Use e.g. com.example.my_mod.`);
   const dir = path.resolve(targetDir || rawName);
-  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
-  fs.mkdirSync(path.join(dir, "types"), { recursive: true });
+  if (fs.existsSync(path.join(dir, "mod.json"))) fail(`${dir} already holds a mod.`);
+  const write = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  const json = (rel, value) => write(rel, JSON.stringify(value, null, 2) + "\n");
 
-  const dtsSrc = path.join(sdkRoot, "recrafted.d.ts");
-  if (fs.existsSync(dtsSrc)) {
-    fs.copyFileSync(dtsSrc, path.join(dir, "types", "recrafted.d.ts"));
-  }
-
-  const manifest = {
+  json("mod.json", {
     modID,
     name: rawName,
     version: "0.1.0",
     apiVersion: SUPPORTED_API_VERSION,
     description: "Re:Crafted mod created with @recrafted/sdk.",
-    main: "index.js",
-    permissions: ["events", "commands"],
+    ...(split ? {} : { main: "index.js" }),
+    permissions: empty ? [] : ["events", "commands"],
     requires: ["recrafted.core"],
-  };
-  fs.writeFileSync(path.join(dir, "mod.json"), JSON.stringify(manifest, null, 2) + "\n");
+  });
+  if (split) {
+    write("Server/main.js", "// Runs where the world is simulated.\n" + entryScript(modID));
+    write("Client/main.js", "// Runs on the player's computer: UI, keybinds, settings.\n");
+  } else {
+    write("index.js", empty ? "" : entryScript(modID));
+  }
 
-  const entryJS = `// Re:Crafted Mod entrypoint (runs inside QuickJS-ng on macOS & Windows)
-game.on("playerJoin", ({ player }) => {
-  game.chat.send("[${modID}] Welcome, " + player.name + "!");
-});
-`;
-  fs.writeFileSync(path.join(dir, "index.js"), entryJS);
-
-  const entryTS = `// Compiling this (tsc -p src) writes ../index.js. Delete the src folder to write plain JavaScript instead.
-game.on("playerJoin", ({ player }) => {
-  game.chat.send("[${modID}] Welcome, " + player.name + "!");
-});
-`;
-  fs.writeFileSync(path.join(dir, "src", "index.ts"), entryTS);
+  fs.mkdirSync(path.join(dir, "types"), { recursive: true });
+  const dtsSrc = path.join(sdkRoot, "recrafted.d.ts");
+  if (fs.existsSync(dtsSrc)) fs.copyFileSync(dtsSrc, path.join(dir, "types", "recrafted.d.ts"));
 
   // JavaScript files use jsconfig.json in the project root, TypeScript files the tsconfig.json next to them: an editor
   // takes the nearest one, and with both in one folder it would ignore the jsconfig.
-  const jsconfig = {
+  json("jsconfig.json", {
     // TypeScript 6 is strict unless told otherwise, which plain JavaScript without type comments cannot satisfy.
     compilerOptions: { ...SCRIPT_OPTIONS, strict: false, noEmit: true },
     include: ["**/*.js", "types/**/*.d.ts"],
     exclude: ["node_modules", "src"],
-  };
-  fs.writeFileSync(path.join(dir, "jsconfig.json"), JSON.stringify(jsconfig, null, 2) + "\n");
-  const tsconfig = {
-    compilerOptions: { ...SCRIPT_OPTIONS, strict: true, rootDir: ".", outDir: ".." },
-    include: ["**/*.ts", "../types/**/*.d.ts"],
-    exclude: ["node_modules"], // the default would exclude outDir, which holds these sources
-  };
-  fs.writeFileSync(path.join(dir, "src", "tsconfig.json"), JSON.stringify(tsconfig, null, 2) + "\n");
-  console.log(`Scaffolded Re:Crafted mod '${modID}' in ${dir}`);
+  });
+  if (ts) {
+    write("src/index.ts", entryScript(modID));
+    write("src/.autobuild", "recrafted-mod compiles this folder into the mod folder before it checks, packs or installs.\n");
+    json("src/tsconfig.json", {
+      compilerOptions: { ...SCRIPT_OPTIONS, strict: true, rootDir: ".", outDir: ".." },
+      include: ["**/*.ts", "../types/**/*.d.ts"],
+      exclude: ["node_modules"], // the default would exclude outDir, which holds these sources
+    });
+  }
+  console.log(`Created Re:Crafted mod '${modID}' in ${dir}`);
+  console.log(`Next: cd "${dir}" && recrafted-mod test`);
 }
 
-function cmdPack(dirArg, outArg) {
-  const dir = path.resolve(dirArg || ".");
-  const manifestPath = path.join(dir, "mod.json");
-  if (!fs.existsSync(manifestPath)) {
-    console.error(`Error: ${manifestPath} not found.`);
-    process.exit(1);
+/// The mod.json of a .rcmod / .zip held in memory, or null.
+function readZipEntry(buf, wanted) {
+  let end = buf.length - 22;
+  while (end >= 0 && buf.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) return null;
+  let at = buf.readUInt32LE(end + 16);
+  for (let i = buf.readUInt16LE(end + 10); i > 0 && buf.readUInt32LE(at) === 0x02014b50; i--) {
+    const method = buf.readUInt16LE(at + 10), size = buf.readUInt32LE(at + 20), local = buf.readUInt32LE(at + 42);
+    const nameLength = buf.readUInt16LE(at + 28);
+    if (buf.toString("utf8", at + 46, at + 46 + nameLength) === wanted) {
+      const from = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+      const body = buf.subarray(from, from + size);
+      return method === 8 ? zlib.inflateRawSync(body) : body;
+    }
+    at += 46 + nameLength + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
   }
+  return null;
+}
+
+/// The manifest of a mod folder or archive, or null when it has no readable one.
+function readManifest(target) {
+  try {
+    const text = fs.statSync(target).isDirectory()
+      ? fs.readFileSync(path.join(target, "mod.json"), "utf8")
+      : readZipEntry(fs.readFileSync(target), "mod.json")?.toString("utf8");
+    const manifest = text === undefined ? null : JSON.parse(text);
+    return manifest && typeof manifest.modID === "string" ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+/// Compiles `src/` of a project made with `new --ts`.
+function buildTypeScript(dir) {
+  if (!fs.existsSync(path.join(dir, "src", ".autobuild"))) return;
+  const local = path.join(dir, "node_modules", "typescript", "bin", "tsc");
+  const result = fs.existsSync(local)
+    ? spawnSync(process.execPath, [local, "-p", path.join(dir, "src")], { stdio: "inherit" })
+    : spawnSync("tsc", ["-p", "src"], { cwd: dir, stdio: "inherit", shell: process.platform === "win32" });
+  if (result.error) fail("TypeScript is not installed: npm install -g typescript");
+  if (result.status !== 0) fail("TypeScript compilation failed.");
+}
+
+/// Validates a mod folder: mod.json and the syntax of every script. Returns the manifest.
+function checkMod(dir) {
+  const manifestPath = path.join(dir, "mod.json");
+  if (!fs.existsSync(manifestPath)) fail(`${manifestPath} not found.`);
+  buildTypeScript(dir);
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   } catch (e) {
-    console.error(`Error: ${manifestPath} is not valid JSON: ${e.message}`);
-    process.exit(1);
+    fail(`${manifestPath} is not valid JSON: ${e.message}`);
   }
   const problems = validateManifest(manifest, dir);
-  if (problems.length > 0) {
-    console.error(`Error: invalid ${manifestPath}:`);
-    for (const p of problems) console.error(`  - ${p}`);
-    process.exit(1);
+  for (const rel of listPackFiles(dir)) {
+    if (!/\.m?js$/i.test(rel) || rel.startsWith("src/")) continue;
+    const result = spawnSync(process.execPath, ["--input-type=module", "--check"], { input: fs.readFileSync(path.join(dir, rel)), encoding: "utf8" });
+    if (result.status !== 0) {
+      const line = /\[stdin\]:(\d+)/.exec(result.stderr)?.[1];
+      problems.push(`${rel}${line ? `:${line}` : ""}: ${/^SyntaxError.*$/m.exec(result.stderr)?.[0] ?? "syntax error"}`);
+    }
   }
+  if (problems.length > 0) fail(`invalid mod in ${dir}:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+  return manifest;
+}
+
+function cmdPack(dirArg, outArg) {
+  const dir = path.resolve(dirArg || ".");
+  const manifest = checkMod(dir);
   const outPath = path.resolve(outArg || `${manifest.modID}-${manifest.version}.rcmod`);
   const files = listPackFiles(dir, outPath);
   writeZip(dir, files, outPath);
   console.log(`Packaged ${outPath} (${files.length} files)`);
 }
 
-function cmdInstall(targetArg) {
-  const src = path.resolve(targetArg || ".");
+/// Every installed copy of `modID`, as paths in the mods folder.
+function installedCopies(modID) {
   const modsDir = defaultModsDir();
-  fs.mkdirSync(modsDir, { recursive: true });
-  const stat = fs.statSync(src);
-  const dst = path.join(modsDir, path.basename(src));
-  if (stat.isDirectory()) {
-    fs.rmSync(dst, { recursive: true, force: true });
-    fs.cpSync(src, dst, { recursive: true });
-  } else {
-    fs.copyFileSync(src, dst);
-  }
-  console.log(`Installed ${src} -> ${dst}`);
+  if (!fs.existsSync(modsDir)) return [];
+  return fs.readdirSync(modsDir)
+    .filter((name) => !name.startsWith("."))
+    .map((name) => path.join(modsDir, name))
+    .filter((item) => readManifest(item)?.modID === modID);
 }
 
-const [, , cmd, ...rest] = process.argv;
-switch (cmd) {
-  case "init":
-    cmdInit(rest[0], rest[1]);
-    break;
-  case "pack": {
-    const oIdx = rest.indexOf("-o");
-    const out = oIdx >= 0 ? rest[oIdx + 1] : undefined;
-    const dir = rest.find((a, i) => a !== "-o" && (oIdx < 0 || i !== oIdx + 1));
-    cmdPack(dir, out);
-    break;
+function cmdInstall(targetArg) {
+  const src = path.resolve(targetArg || ".");
+  if (!fs.existsSync(src)) fail(`${src} not found.`);
+  const isDir = fs.statSync(src).isDirectory();
+  const manifest = isDir ? checkMod(src) : readManifest(src);
+  if (!manifest || !isValidModID(manifest.modID)) fail(`${src} has no mod.json with a valid modID.`);
+  const modsDir = defaultModsDir();
+  const inside = path.relative(modsDir, src);
+  if (inside && !inside.startsWith("..") && !path.isAbsolute(inside)) fail(`${src} is already in the mods folder.`);
+  fs.mkdirSync(modsDir, { recursive: true });
+
+  // The game loads one copy of an id, so older ones (another version, an unpacked folder) go.
+  const dst = path.join(modsDir, `${manifest.modID}.rcmod`);
+  const old = installedCopies(manifest.modID).filter((item) => item !== dst);
+  const staged = path.join(modsDir, `.${manifest.modID}.tmp`);
+  if (isDir) writeZip(src, listPackFiles(src), staged);
+  else fs.copyFileSync(src, staged);
+  fs.renameSync(staged, dst);
+  for (const item of old) {
+    fs.rmSync(item, { recursive: true, force: true });
+    console.log(`Removed the older copy ${item}`);
   }
-  case "install":
-    cmdInstall(rest[0]);
-    break;
-  case "mods-dir":
-    console.log(defaultModsDir());
-    break;
-  default:
-    console.log("Re:Crafted Mod SDK CLI (@recrafted/sdk)");
-    console.log("  recrafted-mod init <mod-id> [dir]");
-    console.log("  recrafted-mod pack [dir] [-o out.rcmod]");
-    console.log("  recrafted-mod install [dir-or-rcmod]");
-    console.log("  recrafted-mod mods-dir");
-    break;
+  console.log(`Installed ${manifest.modID} ${manifest.version ?? ""} -> ${dst}`);
+}
+
+function cmdUninstall(modID) {
+  if (!modID) fail("Usage: recrafted-mod uninstall <mod-id>");
+  const copies = installedCopies(modID);
+  if (copies.length === 0) fail(`${modID} is not installed.`);
+  for (const item of copies) {
+    fs.rmSync(item, { recursive: true, force: true });
+    console.log(`Removed ${item}`);
+  }
+}
+
+function cmdList() {
+  const modsDir = defaultModsDir();
+  const names = fs.existsSync(modsDir) ? fs.readdirSync(modsDir).filter((n) => !n.startsWith(".")).sort() : [];
+  let count = 0;
+  for (const name of names) {
+    const m = readManifest(path.join(modsDir, name));
+    if (!m) continue;
+    console.log(`${m.modID}  ${m.version ?? "?"}  ${name}`);
+    count++;
+  }
+  if (count === 0) console.log(`No mods in ${modsDir}`);
+}
+
+// Printed by the game's `--modtest` (Sources/RCModAPI/ModTestRunner.swift).
+const TEST_MARKER = "recrafted-modtest-1";
+
+/// The game's executable: `--exe`, RECRAFTED_GAME, the path the game wrote when it last started, or the usual place.
+function findGame(exe) {
+  let recorded;
+  try { recorded = fs.readFileSync(path.join(path.dirname(defaultModsDir()), "game-path.txt"), "utf8").trim(); } catch {}
+  const usual = process.platform === "darwin" ? "/Applications/ReCrafted.app/Contents/MacOS/ReCrafted" : undefined;
+  const asked = exe || process.env.RECRAFTED_GAME;
+  if (asked) return fs.existsSync(asked) ? path.resolve(asked) : fail(`No game at ${asked}`);
+  return [recorded, usual].find((p) => p && fs.existsSync(p));
+}
+
+const NO_GAME = "Re:Crafted was not found. Start the game once, or pass --exe <path> (or set RECRAFTED_GAME).";
+
+/// Runs the mod in the game's script engine, without a window. Returns true when it passes.
+function cmdTest(targetArg, flags) {
+  const target = path.resolve(targetArg || ".");
+  if (!fs.existsSync(target)) fail(`${target} not found.`);
+  if (fs.statSync(target).isDirectory()) checkMod(target);
+  const exe = findGame(flags.exe) ?? fail(NO_GAME);
+  // An older build does not know --modtest and would open the game instead.
+  if (!fs.readFileSync(exe).includes(TEST_MARKER)) fail(`${exe} is too old for 'test'. Update the game.`);
+  const args = ["--modtest", target];
+  for (const key of ["ticks", "game"]) if (flags[key] !== undefined) args.push(`--${key}`, flags[key]);
+  for (const key of ["command", "key", "with"]) {
+    for (const value of flags[key] ?? []) args.push(`--${key}`, key === "with" ? path.resolve(value) : value);
+  }
+  const result = spawnSync(exe, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  process.stdout.write(result.stdout ?? "");
+  process.stderr.write(result.stderr ?? "");
+  if (result.error) fail(`Could not run the test: ${result.error.message}`);
+  return result.status === 0;
+}
+
+function cmdRun(targetArg, flags) {
+  const exe = findGame(flags.exe) ?? fail(NO_GAME);
+  cmdInstall(targetArg);
+  const child = spawn(exe, [], { detached: true, stdio: "ignore" });
+  child.on("error", (e) => { console.error(`Error: could not start ${exe}: ${e.message}`); process.exitCode = 1; });
+  child.unref();
+  console.log(`Started ${exe}`);
+}
+
+/// Installs, and tests when the game is there, after every change in a mod folder.
+function cmdWatch(dirArg, flags) {
+  const dir = path.resolve(dirArg || ".");
+  if (!fs.existsSync(path.join(dir, "mod.json"))) fail(`${dir} has no mod.json.`);
+  const built = fs.existsSync(path.join(dir, "src", ".autobuild"));
+  const cycle = () => {
+    console.log(`\n--- ${new Date().toLocaleTimeString()}`);
+    try {
+      cmdInstall(dir);
+      if (findGame(flags.exe)) cmdTest(dir, flags);
+      console.log("Leave and reopen the world to load the change.");
+    } catch (e) {
+      console.error(`Error: ${e.message}`);
+    }
+  };
+  cycle();
+  let timer;
+  fs.watch(dir, { recursive: true }, (event, name) => {
+    const rel = String(name ?? "").replace(/\\/g, "/");
+    if (/(^|\/)(\.git|node_modules)(\/|$)|\.rcmod$|~$|\.sw.$/.test(rel)) return;
+    if (built && /\.m?js$/.test(rel)) return; // compiler output
+    clearTimeout(timer);
+    timer = setTimeout(cycle, 300);
+  });
+}
+
+const HELP = `Re:Crafted Mod SDK CLI (@recrafted/sdk)
+
+  recrafted-mod new <mod-id> [dir]     Create a project (--split: Server/ and Client/, --empty: no code, --ts: TypeScript)
+  recrafted-mod check [dir]            Validate mod.json and script syntax
+  recrafted-mod test [dir-or-rcmod]    Run the mod in the game's script engine, without opening a window
+      --command "name args"   run a chat command      --key <id>     press a keybind
+      --ticks <n>             ticks to run (100)      --game <id>    custom game to start
+      --with <dir-or-rcmod>   also load a dependency
+  recrafted-mod pack [dir] [-o file]   Package into a .rcmod archive
+  recrafted-mod install [dir-or-rcmod] Install, replacing older copies of the same mod
+  recrafted-mod run [dir-or-rcmod]     Install, then start the game
+  recrafted-mod watch [dir]            Install and test again after every change
+  recrafted-mod list                   Installed mods
+  recrafted-mod uninstall <mod-id>     Remove an installed mod
+  recrafted-mod mods-dir               The game's mods folder
+
+[dir] defaults to the current folder. test, run and watch take --exe <path> for a game in an unusual place.`;
+
+const SWITCHES = ["split", "empty", "ts"];
+const VALUES = ["o", "exe", "ticks", "game"];
+const LISTS = ["command", "key", "with"];
+
+function parseArgs(argv) {
+  const words = [], flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    if (!argv[i].startsWith("-")) { words.push(argv[i]); continue; }
+    const name = argv[i].replace(/^--?/, "");
+    if (SWITCHES.includes(name)) flags[name] = true;
+    else if (VALUES.includes(name) || LISTS.includes(name)) {
+      if (i + 1 >= argv.length) fail(`${argv[i]} needs a value.`);
+      if (LISTS.includes(name)) (flags[name] ??= []).push(argv[++i]);
+      else flags[name] = argv[++i];
+    } else fail(`Unknown option ${argv[i]}`);
+  }
+  return { words, flags };
+}
+
+try {
+  const { words: [cmd, ...rest], flags } = parseArgs(process.argv.slice(2));
+  switch (cmd) {
+    case "new":
+    case "init": cmdNew(rest[0], rest[1], flags); break;
+    case "check": {
+      const m = checkMod(path.resolve(rest[0] || "."));
+      console.log(`${m.modID} ${m.version} is valid.`);
+      break;
+    }
+    case "test": if (!cmdTest(rest[0], flags)) process.exitCode = 1; break;
+    case "pack": cmdPack(rest[0], flags.o); break;
+    case "install": cmdInstall(rest[0]); break;
+    case "uninstall": cmdUninstall(rest[0]); break;
+    case "list": cmdList(); break;
+    case "run": cmdRun(rest[0], flags); break;
+    case "watch": cmdWatch(rest[0], flags); break;
+    case "mods-dir": console.log(defaultModsDir()); break;
+    case undefined:
+    case "help": console.log(HELP); break;
+    default: fail(`Unknown command '${cmd}'.\n\n${HELP}`);
+  }
+} catch (e) {
+  if (!(e instanceof CliError)) throw e;
+  console.error(`Error: ${e.message}`);
+  process.exitCode = 1;
 }
