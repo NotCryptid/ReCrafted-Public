@@ -301,6 +301,8 @@ export type UIChild = UIElement | UIState<any> | string | number | boolean | nul
 export type UIColor = "text" | "muted" | "accent" | (string & {});
 export type UIAlign = "stretch" | "start" | "center" | "end";
 export type UIAnchor = "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom" | "bottom-right";
+/** GitHub-style alert/prompt callout variants. */
+export type UICalloutKind = "note" | "tip" | "important" | "warning" | "caution";
 
 /** Every modifier returns the element, so calls can be chained. Sizes are GUI pixels. */
 export interface UIElement {
@@ -318,6 +320,8 @@ export interface UIElement {
   background(c: UIValue<UIColor>): this;
   border(c: UIValue<UIColor>): this;
   tooltip(text: UIValue<string>): this;
+  /** Custom heading for a callout prompt. */
+  title(text: UIValue<string>): this;
   disabled(off?: UIValue<boolean>): this;
   /** The main button of a screen. */
   primary(on?: UIValue<boolean>): this;
@@ -333,7 +337,7 @@ export interface UITextField extends UIElement {
 export interface UIContainerOptions {
   id?: string;
   padding?: UIValue<number>; width?: UIValue<number>; height?: UIValue<number>; grow?: UIValue<number>; spacing?: UIValue<number>;
-  align?: UIValue<UIAlign>; background?: UIValue<UIColor>; border?: UIValue<UIColor>; tooltip?: UIValue<string>; disabled?: UIValue<boolean>;
+  align?: UIValue<UIAlign>; background?: UIValue<UIColor>; border?: UIValue<UIColor>; tooltip?: UIValue<string>; title?: UIValue<string>; disabled?: UIValue<boolean>;
 }
 type UIContainer = {
   (options: UIContainerOptions, ...children: UIChild[]): UIElement;
@@ -391,8 +395,92 @@ export interface UIKit {
   grid(columns: number, ...children: UIChild[]): UIElement;
   /** A titled group. */
   section(title: UIValue<string>, ...children: UIChild[]): UIElement;
+  /** A GitHub-style alert/prompt callout with a left accent bar, icon, heading, optional body text and child elements. */
+  callout(variant: UICalloutKind, text?: UIValue<string>, ...children: UIChild[]): UIElement;
+  /** Blue informational callout prompt. */
+  note(text?: UIValue<string>, ...children: UIChild[]): UIElement;
+  /** Green helpful advice callout prompt. */
+  tip(text?: UIValue<string>, ...children: UIChild[]): UIElement;
+  /** Purple key information callout prompt. */
+  important(text?: UIValue<string>, ...children: UIChild[]): UIElement;
+  /** Amber warning callout prompt. */
+  warning(text?: UIValue<string>, ...children: UIChild[]): UIElement;
+  /** Red caution callout prompt. */
+  caution(text?: UIValue<string>, ...children: UIChild[]): UIElement;
   divider(): UIElement;
   spacer(px?: UIValue<number>): UIElement;
+  /** Freeform 2D HUD canvas overlay (retained layers drawn in UIContext coordinates). */
+  canvas: UICanvasAPI;
+  /** Custom HUD status bars (mana, stamina, shield, boss-style, segmented, notched). */
+  statusBar: UIStatusBarAPI;
+}
+
+export interface UICanvasTextOptions {
+  scale?: number;
+  shadow?: boolean;
+  align?: "left" | "center" | "right";
+}
+
+export interface UICanvasAPI {
+  getWidth(): number;
+  getHeight(): number;
+  getScale(): number;
+  begin(layer?: string): void;
+  end(): void;
+  clear(layer?: string): void;
+  remove(layer?: string): void;
+  rect(x: number, y: number, w: number, h: number, color: UIColor): void;
+  roundedRect(x: number, y: number, w: number, h: number, radius: number, color: UIColor): void;
+  strokeRect(x: number, y: number, w: number, h: number, color: UIColor, thickness?: number): void;
+  circle(cx: number, cy: number, r: number, color: UIColor): void;
+  strokeCircle(cx: number, cy: number, r: number, color: UIColor, thickness?: number): void;
+  line(x1: number, y1: number, x2: number, y2: number, color: UIColor, thickness?: number): void;
+  text(text: string, x: number, y: number, color?: UIColor, options?: UICanvasTextOptions): void;
+}
+
+export type UIStatusBarStyle = "solid" | "segmented" | "notched";
+export type UIStatusBarAnchor =
+  | "top-left"
+  | "top"
+  | "top-right"
+  | "bottom-left"
+  | "bottom"
+  | "bottom-right"
+  | "above-hotbar";
+
+export interface UIStatusBarOptions {
+  label?: string;
+  value?: number;
+  max?: number;
+  color?: UIColor;
+  background?: UIColor;
+  border?: UIColor;
+  anchor?: UIStatusBarAnchor;
+  style?: UIStatusBarStyle;
+  segments?: number;
+  width?: number;
+  height?: number;
+  showValue?: boolean;
+  visible?: boolean;
+  priority?: number;
+}
+
+export interface UIStatusBarHandle {
+  readonly id: string;
+  setValue(value: number, max?: number): void;
+  setLabel(label: string): void;
+  setColor(color: UIColor): void;
+  setVisible(visible: boolean): void;
+  update(options: UIStatusBarOptions): void;
+  remove(): void;
+}
+
+export interface UIStatusBarAPI {
+  create(id: string, options?: UIStatusBarOptions): UIStatusBarHandle;
+  update(id: string, options: UIStatusBarOptions): void;
+  remove(id: string): void;
+  list(): string[];
+  clear(): void;
 }
 
 // ---- Custom games ---------------------------------------------------------------------------------------------------------
@@ -479,6 +567,8 @@ export interface ModWorldType {
   customize?: boolean | ModWorldCustomize;
   /** Your own terrain in place of `base`'s (use `base: "default"`). Needs the "worldgen" permission. */
   generator?: ModTerrainGenerator;
+  /** "void" empties the Nether. */
+  nether?: "void" | "normal";
 }
 
 /** The terrain of a world type. */
@@ -723,14 +813,14 @@ export interface WorldAPI {
    */
   setBlockEntityData(pos: Vec3, data: Record<string, unknown>): boolean;
   /**
-   * Item slots of a mod block entity declared with `inventorySize`: `{id, count}` or null per slot. Null when pos has no
-   * mod block entity. There is no GUI for these slots; they are storage a mod reads and writes (and show in its own Slate/UI).
+   * Item slots at pos: `{id, count}` or null per slot, of a container block (chest, barrel, hopper, furnace...) or of a mod
+   * block entity declared with `inventorySize`. Null when pos has neither. A mod block entity has no GUI for its slots.
    */
   getBlockEntityItems(pos: Vec3): Array<{ id: string; count: number } | null> | null;
   /**
    * Requires permission "world.write". Puts an item in a slot (null or count 0 empties it; count is capped at 99). Returns
-   * false when pos has no mod block entity, the slot is out of range, the item id is unknown, or pos is outside the world
-   * border or build height.
+   * false when pos has no container or mod block entity, the slot is out of range, the item id is unknown, or pos is outside
+   * the world border or build height. A block placed with setBlock is there from the next tick.
    */
   setBlockEntityItem(pos: Vec3, slot: number, item: { id: string; count?: number } | null): boolean;
 }
