@@ -55,7 +55,7 @@ The public issue tracker, examples and templates of **Re:Crafted**, a native vox
 | --- | --- |
 | `Templates/` | starting points for a mod, a resource pack and a shader pack |
 | `Examples/` | example mods, resource packs and shader packs, including LuminaRT, a ray-traced HLSL pack |
-| `SDK/` | mod type definitions and the `recrafted-mod` command (create, check, test, package, install) |
+| `SDK/` | mod type definitions and the `rcmod-sdk` command (create, check, test, package, install) |
 
 ## Make something
 

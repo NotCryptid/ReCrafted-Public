@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Zero-dependency Re:Crafted Mod SDK CLI (macOS, Windows, Linux): create, check, test, package and install mods.
-// Run `recrafted-mod help` for the commands.
+// Run `rcmod-sdk help` for the commands.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -445,7 +445,7 @@ const entryScript = (modID) => `game.on("playerJoin", ({ player }) => {
 `;
 
 function cmdNew(rawName, targetDir, { split, empty, ts }) {
-  if (!rawName || !/^[a-z0-9._-]+$/i.test(rawName)) fail("Usage: recrafted-mod new <mod-id> [dir] [--split | --empty | --ts]");
+  if (!rawName || !/^[a-z0-9._-]+$/i.test(rawName)) fail("Usage: rcmod-sdk new <mod-id> [dir] [--split | --empty | --ts]");
   if ([split, empty, ts].filter(Boolean).length > 1) fail("Use only one of --split, --empty and --ts.");
   // Manifest ids are reverse-DNS, lowercase, no hyphens ("my-mod" -> "com.example.my_mod").
   const modID = deriveModID(rawName);
@@ -489,7 +489,7 @@ function cmdNew(rawName, targetDir, { split, empty, ts }) {
   });
   if (ts) {
     write("src/index.ts", entryScript(modID));
-    write("src/.autobuild", "recrafted-mod compiles this folder into the mod folder before it checks, packs or installs.\n");
+    write("src/.autobuild", "rcmod-sdk compiles this folder into the mod folder before it checks, packs or installs.\n");
     json("src/tsconfig.json", {
       compilerOptions: { ...SCRIPT_OPTIONS, strict: true, rootDir: ".", outDir: ".." },
       include: ["**/*.ts", "../types/**/*.d.ts"],
@@ -497,7 +497,7 @@ function cmdNew(rawName, targetDir, { split, empty, ts }) {
     });
   }
   console.log(`Created Re:Crafted mod '${modID}' in ${dir}`);
-  console.log(`Next: cd "${dir}" && recrafted-mod test`);
+  console.log(`Next: cd "${dir}" && rcmod-sdk test`);
 }
 
 /// The mod.json of a .rcmod / .zip held in memory, or null.
@@ -612,7 +612,7 @@ function cmdInstall(targetArg) {
 }
 
 function cmdUninstall(modID) {
-  if (!modID) fail("Usage: recrafted-mod uninstall <mod-id>");
+  if (!modID) fail("Usage: rcmod-sdk uninstall <mod-id>");
   const copies = installedCopies(modID);
   if (copies.length === 0) fail(`${modID} is not installed.`);
   for (const item of copies) {
@@ -706,19 +706,19 @@ function cmdWatch(dirArg, flags) {
 
 const HELP = `Re:Crafted Mod SDK CLI (@recrafted/sdk)
 
-  recrafted-mod new <mod-id> [dir]     Create a project (--split: Server/ and Client/, --empty: no code, --ts: TypeScript)
-  recrafted-mod check [dir]            Validate mod.json and script syntax
-  recrafted-mod test [dir-or-rcmod]    Run the mod in the game's script engine, without opening a window
+  rcmod-sdk new <mod-id> [dir]     Create a project (--split: Server/ and Client/, --empty: no code, --ts: TypeScript)
+  rcmod-sdk check [dir]            Validate mod.json and script syntax
+  rcmod-sdk test [dir-or-rcmod]    Run the mod in the game's script engine, without opening a window
       --command "name args"   run a chat command      --key <id>     press a keybind
       --ticks <n>             ticks to run (100)      --game <id>    custom game to start
       --with <dir-or-rcmod>   also load a dependency
-  recrafted-mod pack [dir] [-o file]   Package into a .rcmod archive
-  recrafted-mod install [dir-or-rcmod] Install, replacing older copies of the same mod
-  recrafted-mod run [dir-or-rcmod]     Install, then start the game
-  recrafted-mod watch [dir]            Install and test again after every change
-  recrafted-mod list                   Installed mods
-  recrafted-mod uninstall <mod-id>     Remove an installed mod
-  recrafted-mod mods-dir               The game's mods folder
+  rcmod-sdk pack [dir] [-o file]   Package into a .rcmod archive
+  rcmod-sdk install [dir-or-rcmod] Install, replacing older copies of the same mod
+  rcmod-sdk run [dir-or-rcmod]     Install, then start the game
+  rcmod-sdk watch [dir]            Install and test again after every change
+  rcmod-sdk list                   Installed mods
+  rcmod-sdk uninstall <mod-id>     Remove an installed mod
+  rcmod-sdk mods-dir               The game's mods folder
 
 [dir] defaults to the current folder. test, run and watch take --exe <path> for a game in an unusual place.`;
 

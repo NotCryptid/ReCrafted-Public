@@ -1,6 +1,6 @@
 # Example mods
 
-Copy a folder into your `mods` folder, or package it with `node SDK/bin/recrafted-mod.mjs pack <folder>` from the top of this repository.
+Copy a folder into your `mods` folder, or package it with `node SDK/bin/rcmod-sdk.mjs pack <folder>` from the top of this repository.
 
 `homes`, `timber` and the [mod template](../../Templates/Mods/ReCrafted-Mod-Template) split their scripts by side:
 

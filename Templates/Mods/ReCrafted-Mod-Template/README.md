@@ -22,7 +22,7 @@ types/            type definitions, so your editor can complete the API
 With [Node.js](https://nodejs.org) installed, from the top of this repository:
 
 ```sh
-node SDK/bin/recrafted-mod.mjs pack path/to/your_mod
+node SDK/bin/rcmod-sdk.mjs pack path/to/your_mod
 ```
 
 This checks the mod and writes a `.rcmod` file you can share. `install path/to/your_mod` puts it in the game, and

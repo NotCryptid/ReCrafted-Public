@@ -6,7 +6,7 @@
 // Unmarked calls need no permission.
 //
 // Setup: keep this file in the project and use the jsconfig.json / tsconfig.json that
-// `recrafted-mod init` writes ("lib": ["ES2023"], "types": []), so the editor offers exactly
+// `rcmod-sdk init` writes ("lib": ["ES2023"], "types": []), so the editor offers exactly
 // what the game has: no DOM, no Node, no setTimeout (use game.scheduler).
 //
 // Time limits: a script gets 50 ms per entry (event, command, hook, packet, module top level)
