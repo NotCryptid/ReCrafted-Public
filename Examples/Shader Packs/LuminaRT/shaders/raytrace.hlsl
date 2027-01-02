@@ -58,17 +58,17 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
 
 
 #if DUST_MOTES
-    // Sunbeams and dust, ONLY in enclosed spaces (rooms, caves): a sample counts when it is lit by the sun (through windows, doors or
-    // cave mouths, tinted by glass) and has solid blocks above it. Open air, forests and water get nothing.
+    // Sunbeams and dust, ONLY when the camera is in an enclosed space (rooms, caves): a roof above it and walls on most sides.
+    // Lit samples come through windows, doors or cave mouths, tinted by glass. Open air and open-sided overhangs get nothing.
     // Haze: 8 jittered samples along the view ray. Motes: three depth bands of a world-space grid; a mote is drawn only where the view
     // ray passes within ~1.4 pixels of it, so it is always 1-3 px wide whatever the resolution, FOV or distance.
-    if (useHW && dimNow == 0u && depth > 0.0001) {
+    if (useHW && dimNow == 0u) {
         float3 sunD = normalize(frame.sun.xyz);
         float rainK = frame.sun.w;
         if (sunD.y > 0.02 && rainK > 0.3) {
             float3 vdir = ReconstructWorldDir(uv, frame);
-            float3 relP = ReconstructRelPos(uv, depth, frame);
-            float sceneT = length(relP);
+            // sky (depth 0) has no position: the ray simply runs its full length
+            float sceneT = depth > 1e-6 ? length(ReconstructRelPos(uv, depth, frame)) : 1e5;
             float maxT = min(sceneT, 24.0);
             float jit = InterleavedGradientNoise(float2(tid.xy), 0.0);
 #if RC_DLSS_RR
@@ -78,8 +78,16 @@ void RaytraceCS(uint3 tid : SV_DispatchThreadID) {
             float cosV = saturate(dot(vdir, sunD));
             float phase = 0.30 + 1.5 * pow(cosV, 5.0);
             uint bt = g_comp.blockTexIdx;
-            // enclosure at the middle of the ray decides whether this pixel looks through an interior; open air costs nothing further
-            float enc = smoothstep(0.15, 0.85, LEnclosure(frame, vdir * (maxT * 0.5), bt));
+            // one answer for the whole screen: testing a point along each pixel's ray drew the roof's outline across the sky
+            float enc = smoothstep(0.15, 0.85, LEnclosure(frame, 0.0, bt));
+            if (enc > 0.02) {
+                float walls = 0.0;
+                walls += LSolidAlong(frame, 0.0, float3(0.995, 0.1, 0.0), 30.0, bt) ? 1.0 : 0.0;
+                walls += LSolidAlong(frame, 0.0, float3(-0.995, 0.1, 0.0), 30.0, bt) ? 1.0 : 0.0;
+                walls += LSolidAlong(frame, 0.0, float3(0.0, 0.1, 0.995), 30.0, bt) ? 1.0 : 0.0;
+                walls += LSolidAlong(frame, 0.0, float3(0.0, 0.1, -0.995), 30.0, bt) ? 1.0 : 0.0;
+                enc *= saturate((walls - 2.0) * 0.5);   // three sides closed: half, four: full
+            }
             if (enc > 0.02) {
             float3 hazeAcc = 0.0;
             const int kN = 12;
